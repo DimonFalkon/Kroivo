@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="__LANG__" data-theme="__THEME__">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>Kroivo</title>
+<style>/*STYLES*/</style>
+</head>
+<body>
+<svg style="position:absolute;width:0;height:0" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+<defs>
+<symbol id="sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.3"/><path d="M12 1.5V4m0 16v2.5M1.5 12H4m16 0h2.5M4.6 4.6l1.8 1.8m11.2 11.2 1.8 1.8m0-14.8-1.8 1.8M6.4 17.6l-1.8 1.8"/></symbol>
+<symbol id="moon" viewBox="0 0 24 24"><path d="M20.9 14.2A9.2 9.2 0 0 1 9.8 3.1a9.1 9.1 0 1 0 11.1 11.1Z"/></symbol>
+<symbol id="split" viewBox="0 0 24 24"><path d="M4 12h4c5 0 4-7 9-7h4m-3-3 3 3-3 3M8 12c5 0 4 7 9 7h4m-3-3 3 3-3 3"/></symbol>
+<symbol id="join" viewBox="0 0 24 24"><path d="M3 5h3c6 0 4 7 10 7h5m-4-4 4 4-4 4M3 19h3c6 0 4-7 10-7"/></symbol>
+<symbol id="folder" viewBox="0 0 24 24"><path d="M3 7v11a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-7L9 4H5a2 2 0 0 0-2 2zm0 3h18"/></symbol>
+<symbol id="layers" viewBox="0 0 24 24"><path d="m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/></symbol>
+<symbol id="help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9 9.5a3 3 0 1 1 5 2.2c-1.6 1-2 1.3-2 2.3m0 2.6v.1"/></symbol>
+<symbol id="down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+<symbol id="close" viewBox="0 0 24 24"><path d="M6 6l12 12M6 18 18 6"/></symbol>
+<symbol id="shield" viewBox="0 0 24 24"><path d="M12 2c-3 2-6 3-9 3v6c0 5 4 9 9 11 5-2 9-6 9-11V5c-3 0-6-1-9-3Zm-4 9 3 3 5-5"/></symbol>
+<symbol id="check" viewBox="0 0 24 24"><path d="m5 12 5 5 9-10"/></symbol>
+</defs>
+</svg>
+<main>
+<header>
+<div class="brand">
+<div class="mark" aria-hidden="true"><!--LOGO--></div>Kroivo</div>
+<div class="options">
+<div class="theme segment">
+<button id="light"><svg><use href="#sun"/></svg></button>
+<button id="dark"><svg><use href="#moon"/></svg></button>
+</div>
+<div class="lang segment"><button id="ru">RU</button><button id="en">EN</button></div>
+<button id="helpButton" class="plain"><svg><use href="#help"/></svg></button>
+</div>
+</header>
+<nav class="switch segment">
+<button id="splitTab"><svg><use href="#split"/></svg><span data-t="split"></span></button>
+<button id="joinTab"><svg><use href="#join"/></svg><span data-t="join"></span></button>
+</nav>
+<section id="drop">
+<div class="waves" aria-hidden="true"><!--WAVES--></div>
+<button id="clear" class="plain" hidden><svg><use href="#close"/></svg></button>
+<div id="art"><!--ART--></div>
+<h1 id="heading"></h1>
+<p id="desc"></p>
+<button id="pick" class="outline"><svg><use href="#folder"/></svg><span id="pickText"></span></button>
+<div id="progress" hidden>
+<div class="track" role="progressbar" aria-valuemin="0" aria-valuemax="100"><div id="fill"></div></div>
+<div class="status"><span id="bytes"></span><b id="percent"></b></div>
+</div>
+</section>
+<div id="settings">
+<div class="row" id="sizeRow">
+<div class="icon"><svg><use href="#layers"/></svg></div>
+<div class="label"><strong data-t="size"></strong><small id="hint"></small></div>
+<div class="controls">
+<input type="text" inputmode="decimal" id="amount" maxlength="7" value="49" hidden>
+<div class="select"><select id="unit" hidden><option value="1000000000"></option><option value="1000000"></option></select><select id="preset"></select><svg><use href="#down"/></svg></div>
+<button class="plain" id="restore" hidden><svg><use href="#close"/></svg></button>
+</div>
+</div>
+<div class="row" id="verifyRow" hidden>
+<div class="icon"><svg><use href="#shield"/></svg></div>
+<div class="label"><strong data-t="verify"></strong><small data-t="verifyHint"></small></div>
+<b class="hash">SHA-256</b>
+</div>
+<div class="row">
+<div class="icon"><svg><use href="#folder"/></svg></div>
+<div class="label"><strong data-t="output"></strong><small id="dest"></small></div>
+<button class="outline" id="browse" data-t="change"></button>
+</div>
+</div>
+<p class="err" role="alert" id="err" hidden></p>
+<button id="action"><svg><use href="#split"/></svg><span></span></button>
+<p id="foot"></p>
+</main>
+<dialog id="modal">
+<div class="heading"><h2 data-t="help"></h2><button class="plain" id="dismiss"><svg><use href="#close"/></svg></button></div>
+<h3 data-t="split"></h3><p data-t="helpSplit"></p>
+<h3 data-t="join"></h3><p data-t="helpJoin"></p><p data-t="helpScripts"></p>
+</dialog>
+<script>/*APP*/</script>
+</body></html>

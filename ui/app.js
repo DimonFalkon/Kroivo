@@ -1,0 +1,365 @@
+"use strict";
+const $ = (id) => document.getElementById(id);
+const send = (cmd, args = {}) => window.ipc.postMessage(JSON.stringify({ cmd, ...args }));
+const strings = {
+  light: ["Светлая тема", "Light theme"],
+  dark: ["Тёмная тема", "Dark theme"],
+  split: ["Разделить", "Split"],
+  join: ["Собрать", "Join"],
+  splitAction: ["Разделить файл", "Split file"],
+  joinAction: ["Собрать файл", "Join file"],
+  dropFile: ["Перетащите файл сюда", "Drop a file here"],
+  dropFolder: ["Перетащите папку с частями сюда", "Drop a parts folder here"],
+  pickFile: ["Выбрать файл", "Choose file"],
+  pickFolder: ["Выбрать папку", "Choose folder"],
+  replace: ["Выбрать другой файл", "Choose another file"],
+  replaceFolder: ["Выбрать другую папку", "Choose another folder"],
+  size: ["Размер части", "Part size"],
+  yandex: ["Для Яндекс Диска с лимитом 50 ГБ", "For a 50 GB limit on Yandex Disk"],
+  custom: ["Свой размер", "Custom size"],
+  gb: ["ГБ", "GB"],
+  mb: ["МБ", "MB"],
+  kb: ["КБ", "KB"],
+  b: ["Б", "B"],
+  tb: ["ТБ", "TB"],
+  output: ["Куда сохранить", "Save to"],
+  beside: ["В новую папку рядом с файлом", "New folder next to the file"],
+  inside: ["В папку с частями", "In the parts folder"],
+  change: ["Изменить", "Change"],
+  verify: ["Проверка целостности", "Integrity check"],
+  verifyHint: ["Сверим с оригиналом при сборке", "Verified against the original when joining"],
+  footSplit: [
+    "В папке будут части файла и скрипты для Windows и macOS",
+    "The folder will contain all parts and scripts for Windows and macOS",
+  ],
+  footJoin: ["Понадобятся все части и файл kroivo.json", "Keep all parts and kroivo.json together"],
+  local: ["Обработка на этом компьютере", "Processing locally"],
+  safe: ["Оригинал останется без изменений", "The original file will stay untouched"],
+  help: ["Как это работает", "How it works"],
+  helpSplit: [
+    "Выберите файл и максимальный размер части. Для лимита 50 ГБ оставьте 49 ГБ. На диске должно хватать места для копии файла. Загрузите полученную папку целиком на Яндекс Диск.",
+    "Choose a file and maximum part size. Keep 49 GB for a 50 GB limit. Allow enough space for a copy. Upload the entire output folder to Yandex Disk.",
+  ],
+  helpJoin: [
+    "Скачайте всю папку, распакуйте её, если нужно, и откройте во вкладке «Собрать». Kroivo проверит результат по SHA-256.",
+    "Download the whole folder, unzip if needed and select it in the Join tab. Kroivo will check the SHA-256 digest.",
+  ],
+  helpScripts: [
+    "Без приложения запустите Join-Windows.cmd или Join-macOS.command из доверенного источника. Подробности в README.txt.",
+    "Without the app, run Join-Windows.cmd or Join-macOS.command from a trusted source. See README.txt for details.",
+  ],
+  close: ["Закрыть", "Close"],
+  clear: ["Убрать файл", "Remove selection"],
+  io: ["Ошибка чтения или записи.", "Read or write error."],
+  empty: ["Выбран пустой файл.", "The file is empty."],
+  chooseFile: ["Выберите обычный файл.", "Choose a regular file."],
+  invalid: [
+    "В папке нет корректного файла kroivo.json. Выберите папку, созданную Kroivo.",
+    "Missing or invalid kroivo.json. Choose a folder created by Kroivo.",
+  ],
+  single: ["Перетащите один файл или одну папку.", "Drop a single file or folder."],
+  directory: ["Папка сохранения недоступна.", "The destination folder is unavailable."],
+  space: ["Недостаточно места. Выберите другой диск.", "Not enough free space. Choose another drive."],
+  exists: ["Файл уже существует. Выберите другую папку.", "File already exists. Choose another destination."],
+  damaged: ["Проверьте наличие и размер части", "Check this part for missing data or incorrect size"],
+  checksum: ["SHA-256 не совпадает. Скачайте части заново.", "SHA-256 mismatch. Download the parts again."],
+  changed: ["Исходный файл изменился. Выберите его заново.", "The source file changed. Select it again."],
+  tooMany: ["Слишком много частей. Увеличьте размер.", "Too many parts. Increase the part size."],
+  badSize: ["Укажите размер от 1 МБ до 50 ГБ.", "Enter a size from 1 MB to 50 GB."],
+  one: ["Файл поместится в одну часть", "The file fits in one part"],
+  cancel: ["Отменить", "Cancel"],
+  cancelling: ["Отмена…", "Cancelling…"],
+  cancelled: ["Операция отменена", "Operation cancelled"],
+  joining: ["Собираем файл", "Joining file"],
+  splitting: ["Разделяем файл", "Splitting file"],
+  saved: ["Части готовы", "Parts ready"],
+  joined: ["Файл собран", "File joined"],
+  checked: ["SHA-256 совпадает", "SHA-256 verified"],
+  open: ["Открыть папку", "Open folder"],
+  again: ["Начать заново", "Start over"],
+  part: ["Часть", "Part"],
+  perSec: ["/с", "/s"],
+  renamed: ["Имя при сборке", "Restored name"],
+};
+let en = document.documentElement.lang === "en",
+  join = false,
+  src = null,
+  folder = null,
+  phase = "idle",
+  progress = null,
+  error = null,
+  path = "";
+let preset = "49",
+  custom = false;
+const t = (key) => strings[key][+en];
+const number = (n) => n.toLocaleString(en ? "en-US" : "ru-RU", { maximumFractionDigits: 2 });
+function size(n) {
+  const i = n ? Math.min(4, Math.floor(Math.log10(n) / 3)) : 0;
+  return number(n / 1000 ** i) + " " + t(["b", "kb", "mb", "gb", "tb"][i]);
+}
+function chunk() {
+  return custom
+    ? Math.round(Number($("amount").value.replace(",", ".")) * Number($("unit").value))
+    : Number(preset) * 1e9;
+}
+function count() {
+  return join ? src.count : Math.ceil(src.size / chunk());
+}
+function parts(n) {
+  if (en) return number(n) + (n === 1 ? " part" : " parts");
+  const mod = n % 10;
+  return (
+    number(n) +
+    " " +
+    (n % 100 >= 11 && n % 100 <= 14
+      ? "частей"
+      : mod === 1
+        ? "часть"
+        : mod >= 2 && mod <= 4
+          ? "части"
+          : "частей")
+  );
+}
+function set(id, text) {
+  $(id).textContent = text;
+}
+function show(id, on) {
+  $(id).hidden = !on;
+}
+function pressed(id, on) {
+  const button = $(id);
+  button.setAttribute("aria-pressed", on);
+  if (on) button.parentElement.classList.toggle("second", button === button.parentElement.lastElementChild);
+}
+function validate() {
+  const n = chunk();
+  if (join) return "";
+  if (!(n >= 1e6 && n <= 50e9)) return "badSize";
+  if (src && count() > 999999) return "tooMany";
+  return "";
+}
+function renderSize() {
+  show("amount", custom);
+  show("preset", !custom);
+  show("unit", custom);
+  show("restore", custom);
+  const issue = validate();
+  set(
+    "hint",
+    issue
+      ? t(issue)
+      : src && !join
+        ? count() === 1
+          ? t("one")
+          : parts(count()) + " · " + size(src.size)
+        : chunk() === 49e9
+          ? t("yandex")
+          : "1 " + t("gb") + " = 1 000 " + t("mb"),
+  );
+  $("hint").style.color = issue ? "var(--danger)" : "";
+  $("action").disabled = phase === "idle" && !!issue;
+}
+function applyTheme(theme) {
+  const dark = theme === "dark";
+  document.documentElement.dataset.theme = theme;
+  pressed("light", !dark);
+  pressed("dark", dark);
+}
+for (const theme of ["light", "dark"]) {
+  $(theme).onclick = () => {
+    applyTheme(theme);
+    send("theme", { dark: theme === "dark" });
+  };
+}
+function localize() {
+  document.documentElement.lang = en ? "en" : "ru";
+  pressed("ru", !en);
+  pressed("en", en);
+  document.querySelectorAll("[data-t]").forEach((el) => (el.textContent = t(el.dataset.t)));
+  for (const [id, key] of Object.entries({
+    light: "light",
+    dark: "dark",
+    helpButton: "help",
+    dismiss: "close",
+    clear: "clear",
+    restore: "close",
+    amount: "size",
+    preset: "size",
+    unit: "size",
+  })) {
+    $(id).title = t(key);
+    $(id).setAttribute("aria-label", t(key));
+  }
+  $("preset").replaceChildren(
+    ...[49, 25, 10, 5, 2, 1].map((n) => new Option(n + " " + t("gb"), n)),
+    new Option(t("custom"), "custom"),
+  );
+  $("preset").value = preset;
+  $("unit").options[0].text = t("gb");
+  $("unit").options[1].text = t("mb");
+  render();
+}
+function renderProgress() {
+  const p = progress || { done: 0, index: 1, seconds: 0 };
+  const percent = Math.floor((p.done / src.size) * 100);
+  $("fill").style.width = percent + "%";
+  set("percent", percent + "%");
+  $("fill").parentElement.setAttribute("aria-valuenow", percent);
+  set(
+    "bytes",
+    size(p.done) + " / " + size(src.size) + (p.seconds ? " · " + size(p.done / p.seconds) + t("perSec") : ""),
+  );
+  set("desc", t("part") + " " + p.index + " / " + count());
+}
+function render() {
+  const busy = phase === "busy" || phase === "cancel",
+    done = phase === "done",
+    idle = phase === "idle";
+  $("drop").classList.toggle("complete", done);
+  pressed("splitTab", !join);
+  pressed("joinTab", join);
+  $("splitTab").disabled = $("joinTab").disabled = busy;
+  show("settings", idle);
+  show("verifyRow", join);
+  show("sizeRow", !join);
+  show("clear", idle && src);
+  show("progress", busy);
+  show("pick", !busy);
+  $("drop").classList.toggle("selected", !!src);
+  set("dest", folder || t(join ? "inside" : "beside"));
+  $("dest").title = folder || "";
+  renderSize();
+  show("err", !!error);
+  if (error) set("err", t(error.code) + (error.detail ? " " + error.detail : ""));
+  $("action").classList.toggle("cancel", busy);
+  $("action")
+    .querySelector("use")
+    .setAttribute("href", "#" + (busy ? "close" : done ? "folder" : join ? "join" : "split"));
+  $("action").querySelector("span").textContent = t(
+    busy
+      ? phase === "cancel"
+        ? "cancelling"
+        : "cancel"
+      : done
+        ? "open"
+        : join
+          ? "joinAction"
+          : "splitAction",
+  );
+  $("action").disabled = phase === "cancel" || (idle && !!validate());
+  $("heading").title = src ? src.path : "";
+  if (busy) {
+    set("heading", t(join ? "joining" : "splitting"));
+    renderProgress();
+  } else if (done) {
+    set("heading", t(join ? "joined" : "saved") + " · " + (join ? t("checked") : parts(count())));
+    set("desc", path);
+    set("pickText", t("again"));
+  } else {
+    set("heading", src ? src.original || src.name : t(join ? "dropFolder" : "dropFile"));
+    set(
+      "desc",
+      !src
+        ? ""
+        : size(src.size) +
+            (join
+              ? " · " + parts(count())
+              : src.name !== src.original
+                ? " · " + t("renamed") + " — " + src.name
+                : ""),
+    );
+    set("pickText", t(join ? (src ? "replaceFolder" : "pickFolder") : src ? "replace" : "pickFile"));
+  }
+  set("foot", t(busy ? "local" : done ? "safe" : join ? "footJoin" : "footSplit"));
+  if (done && !join)
+    set("foot", en ? "Upload the entire folder to Yandex Disk." : "Загрузите всю папку на Яндекс Диск.");
+}
+function reset(mode) {
+  join = mode;
+  phase = "idle";
+  folder = src = progress = error = null;
+  send("reset");
+  render();
+}
+function receive(m) {
+  switch (m.event) {
+    case "drag":
+      $("drop").classList.toggle("drag", m.on);
+      return;
+    case "source":
+      src = m;
+      join = m.join;
+      folder = m.folder;
+      error = null;
+      phase = "idle";
+      if ($("modal").open) $("modal").close();
+      break;
+    case "folder":
+      folder = m.path;
+      error = null;
+      break;
+    case "progress":
+      progress = m;
+      renderProgress();
+      return;
+    case "done":
+      phase = "done";
+      path = m.path;
+      break;
+    case "error":
+      error = m;
+      if (phase !== "done") phase = "idle";
+      break;
+  }
+  render();
+}
+for (const lang of ["en", "ru"])
+  $(lang).onclick = () => {
+    en = lang === "en";
+    send("language", { en });
+    localize();
+  };
+$("splitTab").onclick = () => {
+  if (join || phase === "done") reset(false);
+};
+$("joinTab").onclick = () => {
+  if (!join || phase === "done") reset(true);
+};
+$("clear").onclick = () => reset(join);
+$("pick").onclick = () => (phase === "done" ? reset(join) : send("pick", { join }));
+$("browse").onclick = () => send("folder");
+$("preset").onchange = (e) => {
+  if (e.target.value === "custom") {
+    custom = true;
+    $("amount").value = preset;
+    $("unit").value = "1000000000";
+  } else preset = e.target.value;
+  renderSize();
+  if (custom) $("amount").select();
+};
+$("restore").onclick = () => {
+  custom = false;
+  $("preset").value = preset;
+  renderSize();
+};
+$("unit").onchange = $("amount").oninput = renderSize;
+$("helpButton").onclick = () => $("modal").showModal();
+$("dismiss").onclick = () => $("modal").close();
+$("action").onclick = () => {
+  if (phase === "done") return send("open");
+  if (phase === "busy") {
+    phase = "cancel";
+    send("cancel");
+    render();
+    return;
+  }
+  if (!src) return send("pick", { join });
+  if (validate()) return;
+  progress = error = null;
+  phase = "busy";
+  render();
+  send("start", { chunk: chunk() });
+};
+applyTheme(document.documentElement.dataset.theme);
+localize();
+requestAnimationFrame(() => requestAnimationFrame(() => document.body.classList.add("ready")));

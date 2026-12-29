@@ -1,0 +1,48 @@
+<svg viewBox="0 0 260 155" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+<defs>
+ <linearGradient id="sheet" x1=".09" y1="0" x2=".8" y2="1">
+  <stop stop-color="#f8ffff"/><stop offset=".31" stop-color="#b5ecff"/>
+  <stop offset=".65" stop-color="#78afff"/><stop offset="1" stop-color="#6b64fa"/>
+ </linearGradient>
+ <linearGradient id="shade" x1="0" y1="0" x2=".86" y2="1">
+  <stop stop-color="#c1fcff"/><stop offset=".39" stop-color="#7adfff"/>
+  <stop offset=".76" stop-color="#4086ff"/><stop offset="1" stop-color="#5342ee"/>
+ </linearGradient>
+ <linearGradient id="rim" x1=".03" y1=".1" x2=".64" y2=".92">
+  <stop stop-color="#d3faff"/><stop offset=".25" stop-color="#85b9ff"/>
+  <stop offset=".5" stop-color="#2c69ff"/><stop offset=".68" stop-color="#9fcaff"/>
+  <stop offset="1" stop-color="#4542dd"/>
+ </linearGradient>
+ <linearGradient id="fold" x1="0" x2=".94" y2=".3">
+  <stop stop-color="#cbe3ff"/><stop offset="1" stop-color="white"/>
+ </linearGradient>
+ <radialGradient id="cast"><stop stop-color="#3454ff" stop-opacity=".45"/><stop offset="1" stop-color="#709bff" stop-opacity="0"/></radialGradient>
+ <path id="star" d="M0-10Q1-1 9 0Q1 1 0 10Q-1 1-9 0Q-1-1 0-10"/>
+ <path id="page" d="M77 99V27Q77 11 93 11H139Q145 11 150 16L169 35Q173 39 173 45V51Z"/>
+ <path id="scrap" d="M88 115 184 67V124Q184 140 168 140H104Q88 140 88 124Z"/>
+</defs>
+<ellipse cx="136" cy="142" rx="76" ry="12" fill="url(#cast)"/>
+<g transform="rotate(-9 130 77)">
+ <g class="bottom-pane">
+  <use href="#scrap" fill="url(#rim)" stroke="url(#rim)" stroke-width="2" transform="translate(2 3)"/>
+  <use href="#scrap" fill="url(#shade)" stroke="#d6faff" stroke-width="1.7"/>
+  <path d="M89 116 183 69 183 77Q153 108 89 123Z" fill="#eaffff" opacity=".34"/>
+  <path d="M96 135Q112 141 148 129T181 94V121Q181 137 167 137Z" fill="#cbcaff" opacity=".28"/>
+ </g>
+ <g class="top-pane">
+  <use href="#page" fill="url(#rim)" stroke="url(#rim)" stroke-width="2" transform="translate(2 4)"/>
+  <use href="#page" fill="url(#sheet)" stroke="#f4fcff" stroke-width="1.7"/>
+  <path d="M79 28Q79 13 94 13H135Q123 57 79 72Z" fill="white" opacity=".27"/>
+  <path d="M141 14 171 43V49H152Q137 49 137 36V14Z" fill="#2261c4" opacity=".24"/>
+  <path d="M141 12Q145 12 150 17L168 35Q172 39 172 43H153Q141 43 141 31Z" fill="url(#fold)" stroke="white" stroke-width="1.2"/>
+  <path d="M94 41H119M94 55H131" stroke="#396cd7" stroke-width="5.8" stroke-linecap="round" opacity=".67"/>
+  <path d="M78 97 172 50" stroke="white" stroke-width="1.8"/>
+ </g>
+</g>
+<g fill="currentColor">
+ <use href="#star" x="48" y="61"/>
+ <use href="#star" transform="translate(210 96) scale(.8)"/>
+ <use href="#star" transform="translate(193 22) scale(.52)" opacity=".7"/>
+ <circle cx="64" cy="123" r="2.7" opacity=".6"/><circle cx="219" cy="48" r="2.5" opacity=".68"/>
+</g>
+</svg>
