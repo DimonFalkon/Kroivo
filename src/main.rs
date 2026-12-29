@@ -1,6 +1,9 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
-use kroivo::{Problem, Source};
+mod update;
+
+use kroivo::{Options, Problem, Source};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     path::PathBuf,
@@ -23,7 +26,59 @@ enum Msg {
     Drag(bool),
     Drop(Vec<PathBuf>),
     Progress(kroivo::Report),
-    End(kroivo::Result<PathBuf>),
+    Space(u64, Option<kroivo::Space>),
+    End(kroivo::Result<kroivo::Output>),
+    Available(update::Release),
+    Downloaded(Option<Vec<u8>>),
+    Installed(update::Outcome),
+}
+
+// Only non-destructive preferences may survive a change of source.
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+struct Preferences {
+    reserve_gb: u8,
+    verify: bool,
+    omit_scripts: bool,
+    auto_open: bool,
+}
+
+impl Preferences {
+    fn parse(value: Value) -> Self {
+        serde_json::from_value(value)
+            .ok()
+            .filter(|p: &Self| matches!(p.reserve_gb, 0 | 1 | 5 | 10 | 20))
+            .unwrap_or_default()
+    }
+
+    fn options(&self) -> Options {
+        Options {
+            reserve: u64::from(self.reserve_gb) * 1_000_000_000,
+            verify: self.verify,
+            omit_scripts: self.omit_scripts,
+            trash_original: false,
+        }
+    }
+}
+
+fn destination(src: &Source, folder: &Option<PathBuf>) -> PathBuf {
+    folder.clone().unwrap_or_else(|| {
+        if src.parts.is_some() {
+            src.path.clone()
+        } else {
+            src.path.parent().unwrap().to_owned()
+        }
+    })
+}
+
+fn open_folder(dir: &std::path::Path) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    let mut cmd = Command::new("/usr/bin/open");
+    #[cfg(windows)]
+    let mut cmd = Command::new("explorer.exe");
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let mut cmd = Command::new("xdg-open");
+    cmd.arg(dir).spawn().map(|_| ())
 }
 
 fn settings() -> Option<PathBuf> {
@@ -83,11 +138,18 @@ fn main() {
     };
     let window = builder.build(&events).expect("Window");
     let mut english = preference("language", "en");
+    let mut prefs = Preferences::parse(
+        settings()
+            .and_then(|d| std::fs::read(d.join("options.json")).ok())
+            .and_then(|data| serde_json::from_slice(&data).ok())
+            .unwrap_or_default(),
+    );
     let html = include_str!("../ui/index.html")
         .replace("/*STYLES*/", include_str!("../ui/style.css"))
         .replace("__THEME__", if dark { "dark" } else { "light" })
         .replace("<!--LOGO-->", include_str!("../packaging/icon.svg"))
         .replace("/*APP*/", include_str!("../ui/app.js"))
+        .replace("/*PREFS*/", &json!(prefs).to_string())
         .replace("__LANG__", if english { "en" } else { "ru" });
     let web = WebViewBuilder::new()
         .with_background_color(bg)
@@ -131,6 +193,11 @@ fn main() {
     let mut folder: Option<PathBuf> = None;
     let mut result: Option<PathBuf> = None;
     let mut busy = false;
+    let mut checked = false;
+    let mut available = None;
+    let mut downloading = false;
+    let mut installing = false;
+    let mut saved_zip: Option<PathBuf> = None;
     let mut exiting = false;
     let cancel = Arc::new(AtomicBool::new(false));
     let handler = move |event: Event<Msg>,
@@ -142,7 +209,9 @@ fn main() {
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
-                if !busy {
+                if installing {
+                    return;
+                } else if !busy {
                     *flow = ControlFlow::Exit;
                 } else if !exiting {
                     let ok = rfd::MessageDialog::new()
@@ -166,8 +235,62 @@ fn main() {
             _ => return,
         };
         let (path, join) = match msg {
+            Msg::Request(v) if v["cmd"] == "checkUpdate" && !checked => {
+                checked = true;
+                let proxy = proxy.clone();
+                std::thread::spawn(move || {
+                    if let Some(release) = update::check() {
+                        let _ = proxy.send_event(Msg::Available(release));
+                    }
+                });
+                return;
+            }
+            Msg::Available(release) => {
+                send(
+                    json!({"event":"update","state":"available","version":release.version.to_string()}),
+                );
+                available = Some(Arc::new(release));
+                return;
+            }
+            Msg::Downloaded(bytes) => {
+                downloading = false;
+                let (Some(bytes), Some(release)) = (bytes, available.clone()) else {
+                    send(json!({"event":"update","state":"failed"}));
+                    return;
+                };
+                installing = true;
+                send(json!({"event":"update","state":"installing"}));
+                let proxy = proxy.clone();
+                std::thread::spawn(move || {
+                    let _ = proxy.send_event(Msg::Installed(release.apply(&bytes)));
+                });
+                return;
+            }
+            Msg::Installed(outcome) => {
+                installing = false;
+                match outcome {
+                    update::Outcome::Restart => *flow = ControlFlow::Exit,
+                    update::Outcome::Manual(path) => {
+                        send(
+                            json!({"event":"update","state":"manual","path":path.to_string_lossy()}),
+                        );
+                        saved_zip = Some(path);
+                    }
+                    update::Outcome::Failed => send(json!({"event":"update","state":"failed"})),
+                }
+                return;
+            }
+            _ if installing || downloading => return,
+            Msg::Space(id, disk) => {
+                send(json!({"event":"space","id":id,
+                    "available":disk.as_ref().map(|d|d.available),
+                    "required":disk.as_ref().map(|d|d.required),
+                    "short":disk.is_some_and(|d| d.available < d.required)}));
+                return;
+            }
             Msg::Progress(p) => {
-                send(json!({"event":"progress","done":p.done,"index":p.index,"seconds":p.seconds}));
+                send(json!({"event":"progress","done":p.done,"index":p.index,
+                    "seconds":p.seconds,"verifying":p.verifying}));
                 return;
             }
             Msg::End(res) => {
@@ -177,9 +300,10 @@ fn main() {
                     return;
                 }
                 match res {
-                    Ok(path) => {
-                        send(json!({"event":"done","path":path.to_string_lossy()}));
-                        result = Some(path);
+                    Ok(out) => {
+                        send(json!({"event":"done","path":out.path.to_string_lossy(),
+                            "trashed":out.trashed,"warning":out.warning.map(problem)}));
+                        result = Some(out.path);
                     }
                     Err(e) => send(problem(e)),
                 }
@@ -218,6 +342,23 @@ fn main() {
                 (path, join)
             }
             Msg::Request(v) => match v["cmd"].as_str().unwrap_or_default() {
+                "installUpdate" => {
+                    if let Some(release) = available.clone() {
+                        downloading = true;
+                        send(json!({"event":"update","state":"downloading"}));
+                        let proxy = proxy.clone();
+                        std::thread::spawn(move || {
+                            let _ = proxy.send_event(Msg::Downloaded(release.download().ok()));
+                        });
+                    }
+                    return;
+                }
+                "showUpdate" => {
+                    if let Some(dir) = saved_zip.as_ref().and_then(|p| p.parent()) {
+                        let _ = open_folder(dir);
+                    }
+                    return;
+                }
                 "reset" => {
                     source = None;
                     folder = None;
@@ -226,45 +367,68 @@ fn main() {
                 }
                 "open" => {
                     if let Some(p) = &result {
-                        #[cfg(target_os = "macos")]
-                        let mut cmd = Command::new("/usr/bin/open");
-                        #[cfg(windows)]
-                        let mut cmd = Command::new("explorer.exe");
-                        #[cfg(not(any(windows, target_os = "macos")))]
-                        let mut cmd = Command::new("xdg-open");
                         let dir = if p.is_dir() {
                             p.as_path()
                         } else {
                             p.parent().unwrap_or(p)
                         };
-                        if let Err(e) = cmd.arg(dir).spawn() {
+                        if let Err(e) = open_folder(dir) {
                             send(problem(e.into()))
                         }
                     }
                     return;
                 }
-                "start" => {
+                "preferences" => {
+                    prefs = Preferences::parse(v["prefs"].clone());
+                    save_preference("options.json", &json!(prefs).to_string());
+                    return;
+                }
+                "space" | "start" => {
                     let Some(src) = source.clone() else {
                         send(problem(Problem("chooseFile", String::new())));
                         return;
                     };
-                    let base = folder.clone().unwrap_or_else(|| {
-                        if src.parts.is_some() {
-                            src.path.clone()
-                        } else {
-                            src.path.parent().unwrap().to_owned()
-                        }
-                    });
+                    let base = destination(&src, &folder);
                     let chunk = v["chunk"].as_u64().unwrap_or(0);
+                    let mut options = prefs.options();
+                    if v["cmd"] == "space" {
+                        let id = v["id"].as_u64().unwrap_or_default();
+                        let proxy = proxy.clone();
+                        std::thread::spawn(move || {
+                            let disk = kroivo::space(&src, &base, chunk, options).ok();
+                            let _ = proxy.send_event(Msg::Space(id, disk));
+                        });
+                        return;
+                    }
+                    if src.parts.is_none() && v["trash"] == true {
+                        let question = if english {
+                            "Move the original to the Trash after splitting and verifying all parts?"
+                        } else {
+                            "Переместить оригинал в корзину после разделения и проверки всех частей?"
+                        };
+                        let answer = rfd::MessageDialog::new()
+                            .set_parent(&window)
+                            .set_title("Kroivo")
+                            .set_level(rfd::MessageLevel::Warning)
+                            .set_description(format!("{question}\n\n{}", src.path.display()))
+                            .set_buttons(rfd::MessageButtons::YesNo)
+                            .show();
+                        if answer != rfd::MessageDialogResult::Yes {
+                            send(json!({"event":"declined"}));
+                            return;
+                        }
+                        options.trash_original = true;
+                    }
                     busy = true;
                     result = None;
                     cancel.store(false, Ordering::Relaxed);
                     let flag = cancel.clone();
                     let proxy = proxy.clone();
                     std::thread::spawn(move || {
-                        let res = kroivo::run(&src, &base, chunk, &flag, |r| {
-                            let _ = proxy.send_event(Msg::Progress(r));
-                        });
+                        let res =
+                            kroivo::run_with_options(&src, &base, chunk, options, &flag, |r| {
+                                let _ = proxy.send_event(Msg::Progress(r));
+                            });
                         let _ = proxy.send_event(Msg::End(res));
                     });
                     return;
@@ -312,4 +476,23 @@ fn main() {
         }
     };
     events.run(handler)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preferences_cannot_enable_trashing() {
+        let prefs = Preferences::parse(json!({
+            "reserveGb": 5, "autoOpen": true, "verify": true, "omitScripts": true,
+            "trash": true, "trashOriginal": true,
+        }));
+        let opts = prefs.options();
+        assert_eq!(opts.reserve, 5_000_000_000);
+        assert!(opts.verify && opts.omit_scripts && prefs.auto_open);
+        assert!(!opts.trash_original);
+        assert!(json!(prefs).get("trashOriginal").is_none());
+        assert_eq!(Preferences::parse(json!({"reserveGb": 19})).reserve_gb, 0);
+    }
 }

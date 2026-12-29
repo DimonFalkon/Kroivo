@@ -27,13 +27,37 @@ const strings = {
   inside: ["В папку с частями", "In the parts folder"],
   change: ["Изменить", "Change"],
   verify: ["Проверка целостности", "Integrity check"],
-  footSplit: [
-    "В папке будут скрипты для Windows и macOS",
-    "Includes scripts for Windows and macOS",
-  ],
+  options: ["Настройки", "Settings"],
+  reserve: ["Запас места на диске", "Free space reserve"],
+  reserveNote: ["С запасом", "Includes reserve of"],
+  reserveHint: ["Сколько оставить свободным после записи", "How much to leave free after writing"],
+  noReserve: ["Нет", "None"],
+  autoOpen: ["Открывать папку с результатом", "Open the output folder"],
+  autoOpenHint: ["После успешного разделения или сборки", "After a successful split or join"],
+  whenSplit: ["При разделении", "When splitting"],
+  verifyParts: ["Проверять записанные части", "Verify written parts"],
+  verifyHint: ["Повторное чтение и сверка SHA-256 займут время", "Reading the parts back to check SHA-256 takes extra time"],
+  forcedHint: ["Обязательно перед переносом в корзину", "Required before moving the original to the Trash"],
+  scripts: ["Добавлять скрипты сборки", "Include join scripts"],
+  scriptsHint: ["Для Windows и macOS, с инструкцией", "For Windows and macOS, with instructions"],
+  noScripts: ["Для сборки получателю понадобится Kroivo", "The recipient will need Kroivo to join the parts"],
+  trash: ["Оригинал в корзину после проверки", "Move original to Trash after verification"],
+  trashed: ["Оригинал перемещён в корзину", "Original moved to Trash"],
+  kept: ["Оригинал не перемещён в корзину.", "Original was not moved to Trash."],
+  trashFailed: ["Не удалось переместить оригинал в корзину. Проверьте права доступа и размер корзины.", "Couldn’t move the original to Trash. Check permissions and Trash capacity."],
+  verifying: ["Проверяем части по SHA-256", "Verifying parts with SHA-256"],
+  verifyFailed: ["Записанные части не прошли проверку. Оригинал сохранён.", "Written parts failed verification. The original was kept."],
+  checking: ["Проверяем место…", "Checking space…"],
+  refresh: ["Проверить место заново", "Check space again"],
+  required: ["Нужно", "Required"],
+  free: ["Свободно", "Free"],
+  missing: ["Не хватает", "Short by"],
+  spaceUnknown: ["Не удалось проверить место на диске.", "Couldn’t check free space."],
+  reserveUnknown: ["Запас не проверить. Выберите другой диск или уберите запас.", "Can’t verify the reserve. Choose another drive or remove the reserve."],
   footJoin: ["Понадобятся все части и файл kroivo.json", "Keep all parts and kroivo.json together"],
   local: ["Обработка на этом компьютере", "Processing locally"],
-  safe: ["Оригинал останется без изменений", "The original file will stay untouched"],
+  safe: ["Исходные части сохранены", "Original parts kept"],
+  originalKept: ["Оригинал сохранён", "Original file kept"],
   help: ["Как это работает", "How it works"],
   helpSplit: [
     "Выберите файл и максимальный размер части. Для лимита 50 ГБ оставьте 49 ГБ. На диске должно хватать места для копии файла. Загрузите полученную папку целиком на Яндекс Диск.",
@@ -44,10 +68,18 @@ const strings = {
     "Download the whole folder, unzip if needed and select it in the Join tab. Kroivo will check the SHA-256 digest.",
   ],
   helpScripts: [
-    "Без приложения запустите Join-Windows.cmd или Join-macOS.command из доверенного источника. Подробности в README.txt.",
-    "Without the app, run Join-Windows.cmd or Join-macOS.command from a trusted source. See README.txt for details.",
+    "Если в папке есть скрипты, для сборки без приложения запустите Join-Windows.cmd или Join-macOS.command. Используйте только доверенные скрипты.",
+    "If scripts are included, you can run Join-Windows.cmd or Join-macOS.command without the app. Only run trusted scripts.",
   ],
   close: ["Закрыть", "Close"],
+  available: ["Доступна версия {version}", "Kroivo {version} is available"],
+  install: ["Скачать и установить", "Download and install"],
+  restart: ["После установки Kroivo перезапустится", "Kroivo will restart after installation"],
+  downloading: ["Скачиваем обновление…", "Downloading update…"],
+  installing: ["Устанавливаем и перезапускаем Kroivo…", "Installing and restarting Kroivo…"],
+  failed: ["Не удалось обновить Kroivo", "Couldn’t update Kroivo"],
+  manual: ["Распакуйте ZIP из «Загрузок» вручную", "Extract the ZIP in Downloads manually"],
+  retry: ["Повторить", "Retry"],
   clear: ["Убрать из выбора", "Clear selection"],
   presets: ["Вернуться к списку размеров", "Use a preset size"],
   io: ["Ошибка чтения или записи.", "Read or write error."],
@@ -91,6 +123,9 @@ let en = document.documentElement.lang === "en",
   path = "";
 let preset = "49",
   custom = false;
+let update = null;
+const prefs = Object.assign({ reserveGb: 0, autoOpen: false, verify: false, omitScripts: false }, /*PREFS*/);
+let disk = null, spaceId = 0, spaceTimer, trashed = false;
 const t = (key) => strings[key][+en];
 const number = (n) => n.toLocaleString(en ? "en-US" : "ru-RU", { maximumFractionDigits: 2 });
 function size(n) {
@@ -136,6 +171,35 @@ function validate() {
   if (src && count() > 999999) return "tooMany";
   return "";
 }
+function blocked() {
+  return !!validate() || !disk || disk.short || (disk.available == null && prefs.reserveGb > 0);
+}
+function renderDisk() {
+  set("reserveNote", prefs.reserveGb ? " · " + t("reserveNote") + " " + size(prefs.reserveGb * 1e9) : "");
+  const visible = src && phase === "idle" && !validate();
+  show("disk", visible);
+  $("action").disabled = phase === "cancel" || (phase === "idle" && blocked());
+  if (!visible) return;
+  let text = t("checking");
+  if (disk) {
+    if (disk.available == null) text = t(prefs.reserveGb ? "reserveUnknown" : "spaceUnknown");
+    else {
+      text = t("required") + " " + size(disk.required) + " · " + t("free") + " " + size(disk.available);
+      if (disk.short) text += " · " + t("missing") + " " + size(disk.required - disk.available);
+    }
+  }
+  set("diskText", text);
+  $("diskText").classList.toggle("short", !!disk && (disk.short || disk.available == null));
+  $("refreshSpace").disabled = !disk;
+}
+function checkSpace(delay = 0) {
+  const id = ++spaceId;
+  clearTimeout(spaceTimer);
+  disk = null;
+  if (!src || phase !== "idle" || validate()) return renderDisk();
+  renderDisk();
+  spaceTimer = setTimeout(() => send("space", { id, chunk: join ? 0 : chunk() }), delay);
+}
 function renderSize() {
   show("amount", custom);
   show("preset", !custom);
@@ -168,7 +232,7 @@ function renderSize() {
   }
   set("hint", issue ? t(issue) : hint);
   $("hint").style.color = issue ? "var(--danger)" : "";
-  $("action").disabled = phase === "cancel" || (phase === "idle" && !!issue);
+  renderDisk();
 }
 
 function label(id, text) {
@@ -190,8 +254,9 @@ function localize() {
   label("language", en ? "Переключить на русский" : "Switch to English");
   document.querySelectorAll("[data-t]").forEach((el) => (el.textContent = t(el.dataset.t)));
   for (const [id, key] of Object.entries({
-    helpButton: "help", dismiss: "close", clear: "clear", restore: "presets",
+    helpButton: "help", dismiss: "close", clear: "clear", restore: "presets", hideUpdate: "close",
     amount: "size", preset: "size", unit: "size",
+    optionsButton: "options", closeOptions: "close", refreshSpace: "refresh", reserve: "reserve",
   })) label(id, t(key));
   $("preset").replaceChildren(
     ...[49, 25, 10, 5, 2, 1].map((n) => new Option(n + " " + t("gb"), n)),
@@ -200,10 +265,22 @@ function localize() {
   $("preset").value = preset;
   $("unit").options[0].text = t("gb");
   $("unit").options[1].text = t("mb");
+  $("reserve").replaceChildren(...[0, 1, 5, 10, 20].map((n) => new Option(n ? n + " " + t("gb") : t("noReserve"), n)));
   render();
+}
+function renderOptions() {
+  const forced = !join && $("trash").checked;
+  $("reserve").value = prefs.reserveGb;
+  $("autoOpen").checked = prefs.autoOpen;
+  $("verifyParts").checked = forced || prefs.verify;
+  $("verifyParts").disabled = forced;
+  set("verifyHint", t(forced ? "forcedHint" : "verifyHint"));
+  $("scripts").checked = !prefs.omitScripts;
+  set("scriptsHint", t(prefs.omitScripts ? "noScripts" : "scriptsHint"));
 }
 function renderProgress() {
   const p = progress || { done: 0, index: 1, seconds: 0 };
+  set("heading", t(p.verifying ? "verifying" : join ? "joining" : "splitting"));
   const percent = Math.floor((p.done / src.size) * 100);
   $("fill").style.transform = "scaleX(" + p.done / src.size + ")";
   set("percent", percent + "%");
@@ -214,7 +291,21 @@ function renderProgress() {
   );
   set("desc", t("part") + " " + p.index + " / " + count());
 }
+function renderUpdate() {
+  const state = update?.state;
+  const active = state === "downloading" || state === "installing";
+  show("update", !!update && (active || !src || phase === "done"));
+  document.querySelector("main").inert = active;
+  if (!update) return;
+  set("updateStatus", state === "available" ? t(state).replace("{version}", update.version) : t(state));
+  $("updateStatus").title = update.path || "";
+  show("hideUpdate", !active);
+  show("updateAction", !active);
+  set("updateAction", t(state === "failed" ? "retry" : state === "manual" ? "open" : "install"));
+  $("updateAction").title = state === "manual" ? update.path : t("restart");
+}
 function render() {
+  renderUpdate();
   const busy = phase === "busy" || phase === "cancel",
     done = phase === "done",
     idle = phase === "idle";
@@ -228,6 +319,10 @@ function render() {
   pressed("splitTab", !join);
   pressed("joinTab", join);
   $("splitTab").disabled = $("joinTab").disabled = busy;
+  $("optionsButton").disabled = busy;
+  show("trashRow", idle && src && !join);
+  show("foot", !idle || join);
+  renderOptions();
   show("settings", idle);
   show("verifyRow", join);
   show("sizeRow", !join);
@@ -238,7 +333,10 @@ function render() {
   $("dest").title = folder || "";
   renderSize();
   show("err", !!error);
-  if (error) set("err", t(error.code) + (error.detail ? " " + error.detail : ""));
+  if (error) {
+    set("err", t(error.code) + (error.detail && error.code !== "trashFailed" ? " " + error.detail : ""));
+    $("err").title = error.detail || "";
+  }
   $("action").classList.toggle("cancel", busy);
   set("action", t(
     busy ? (phase === "cancel" ? "cancelling" : "cancel")
@@ -246,10 +344,12 @@ function render() {
   ));
   $("heading").title = src ? src.path : "";
   if (busy) {
-    set("heading", t(join ? "joining" : "splitting"));
     renderProgress();
   } else if (done) {
-    set("heading", t(join ? "joined" : "saved") + " · " + (join ? t("checked") : parts(count())));
+    const summary = [t(join ? "joined" : "saved")];
+    if (!join) summary.push(parts(count()));
+    if (join || progress?.verifying) summary.push(t("checked"));
+    set("heading", summary.join(" · "));
     set("desc", path);
     set("pick", t("again"));
   } else {
@@ -267,19 +367,24 @@ function render() {
     );
     set("pick", t(join ? (src ? "replaceFolder" : "pickFolder") : src ? "replace" : "pickFile"));
   }
-  set("foot", t(busy ? "local" : done ? "safe" : join ? "footJoin" : "footSplit"));
-  if (done && !join)
-    set("foot", en ? "Upload the entire folder to Yandex Disk." : "Загрузите всю папку на Яндекс Диск.");
+  const completed = join ? "safe" : trashed ? "trashed" : "originalKept";
+  set("foot", t(busy ? "local" : done ? completed : "footJoin"));
 }
 function reset(mode) {
   join = mode;
   phase = "idle";
   folder = src = progress = error = null;
+  $("trash").checked = false;
+  checkSpace();
   send("reset");
   render();
 }
 function receive(m) {
   switch (m.event) {
+    case "update":
+      update = m;
+      renderUpdate();
+      return;
     case "drag":
       $("drop").classList.toggle("drag", m.on);
       return;
@@ -289,11 +394,29 @@ function receive(m) {
       folder = m.folder;
       error = null;
       phase = "idle";
+      $("trash").checked = false;
+      if ($("options").open) $("options").close();
       if ($("modal").open) $("modal").close();
+      checkSpace();
       break;
     case "folder":
       folder = m.path;
       error = null;
+      checkSpace();
+      break;
+    case "space":
+      if (m.id !== spaceId || phase !== "idle") return;
+      disk = m;
+      if (["space", "spaceUnknown"].includes(error?.code)) {
+        error = null;
+        show("err", false);
+      }
+      renderDisk();
+      return;
+    case "declined":
+      phase = "idle";
+      $("trash").checked = false;
+      checkSpace();
       break;
     case "progress":
       progress = m;
@@ -302,10 +425,18 @@ function receive(m) {
     case "done":
       phase = "done";
       path = m.path;
+      trashed = m.trashed;
+      $("trash").checked = false;
+      error = m.warning;
+      if (prefs.autoOpen) send("open");
       break;
     case "error":
       error = m;
-      if (phase !== "done") phase = "idle";
+      if (phase !== "done") {
+        phase = "idle";
+        $("trash").checked = false;
+        checkSpace();
+      }
       break;
   }
   render();
@@ -339,16 +470,39 @@ $("preset").onchange = (e) => {
     $("unit").value = "1000000000";
   } else preset = e.target.value;
   renderSize();
+  checkSpace();
   if (custom) $("amount").select();
 };
 $("restore").onclick = () => {
   custom = false;
   $("preset").value = preset;
   renderSize();
+  checkSpace();
 };
-$("unit").onchange = $("amount").oninput = renderSize;
+$("unit").onchange = $("amount").oninput = () => {
+  renderSize();
+  checkSpace(180);
+};
+$("refreshSpace").onclick = () => checkSpace();
+$("optionsButton").onclick = () => $("options").showModal();
+$("closeOptions").onclick = () => $("options").close();
+$("trash").onchange = renderOptions;
+$("options").onchange = () => {
+  prefs.reserveGb = Number($("reserve").value);
+  prefs.autoOpen = $("autoOpen").checked;
+  if (!$("verifyParts").disabled) prefs.verify = $("verifyParts").checked;
+  prefs.omitScripts = !$("scripts").checked;
+  send("preferences", { prefs });
+  renderOptions();
+  if (phase === "idle") checkSpace();
+};
 $("helpButton").onclick = () => $("modal").showModal();
 $("dismiss").onclick = () => $("modal").close();
+$("updateAction").onclick = () => send(update.state === "manual" ? "showUpdate" : "installUpdate");
+$("hideUpdate").onclick = () => {
+  update = null;
+  renderUpdate();
+};
 $("action").onclick = () => {
   if (phase === "done") return send("open");
   if (phase === "busy") {
@@ -357,10 +511,11 @@ $("action").onclick = () => {
     render();
     return;
   }
-  if (!src || validate() || phase !== "idle") return;
+  if (!src || blocked() || phase !== "idle") return;
   progress = error = null;
   phase = "busy";
   render();
-  send("start", { chunk: chunk() });
+  send("start", { chunk: join ? 0 : chunk(), trash: !join && $("trash").checked });
 };
 localize();
+send("checkUpdate");

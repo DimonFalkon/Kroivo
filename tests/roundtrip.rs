@@ -204,3 +204,154 @@ fn previous_manifest_still_joins() {
     fs::rename(folder.join("kroivo.json"), folder.join("splitly.json")).unwrap();
     c.compare(&join(&folder).unwrap());
 }
+
+#[test]
+fn space_accounts_for_reserve_and_helpers_before_writing() {
+    let c = Case::new();
+    fs::write(c.source(), [1; 16]).unwrap();
+    let src = inspect(c.source(), false).unwrap();
+    let basic = kroivo::Options {
+        omit_scripts: true,
+        ..Default::default()
+    };
+    let bare = kroivo::space(&src, &c.0, 8, basic).unwrap();
+    let normal = kroivo::space(&src, &c.0, 8, Default::default()).unwrap();
+    assert!(normal.required > bare.required && bare.required > src.size);
+    let reserved = kroivo::Options {
+        reserve: 1_000_000_000,
+        ..basic
+    };
+    assert_eq!(
+        kroivo::space(&src, &c.0, 8, reserved).unwrap().required,
+        bare.required + reserved.reserve
+    );
+
+    let impossible = kroivo::Options {
+        reserve: u64::MAX,
+        trash_original: true,
+        ..basic
+    };
+    let flag = AtomicBool::new(false);
+    let result = kroivo::run_with_options(&src, &c.0, 8, impossible, &flag, |_| panic!());
+    assert_eq!(result.unwrap_err().0, "space");
+    assert_eq!(fs::read_dir(&c.0).unwrap().count(), 1);
+    let dir = c.split(16, 8);
+    let parts = inspect(dir.clone(), true).unwrap();
+    let result = kroivo::run_with_options(&parts, &dir, 0, impossible, &flag, |_| panic!());
+    assert_eq!(result.unwrap_err().0, "space");
+    c.compare(&join(&dir).unwrap());
+}
+
+#[test]
+fn verification_without_scripts_and_join_preserve_input() {
+    let c = Case::new();
+    fs::write(c.source(), b"hello world").unwrap();
+    let src = inspect(c.source(), false).unwrap();
+    let flag = AtomicBool::new(false);
+    let options = kroivo::Options {
+        verify: true,
+        omit_scripts: true,
+        ..Default::default()
+    };
+    let mut phases = vec![];
+    let result =
+        kroivo::run_with_options(&src, &c.0, 6, options, &flag, |p| phases.push(p.verifying))
+            .unwrap();
+    assert_eq!(phases.first(), Some(&false));
+    assert_eq!(phases.last(), Some(&true));
+    assert!(!result.trashed && result.warning.is_none());
+    let dir = result.path;
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 3);
+    let parts = inspect(dir.clone(), true).unwrap();
+    let opts = kroivo::Options {
+        trash_original: true,
+        ..options
+    };
+    let out =
+        kroivo::run_with_options(&parts, &dir, 0, opts, &flag, |p| assert!(!p.verifying)).unwrap();
+    assert!(!out.trashed && out.warning.is_none());
+    c.compare(&out.path);
+    assert!(dir.join("part-000001.bin").is_file());
+    assert!(dir.join("part-000002.bin").is_file());
+}
+
+#[test]
+fn trash_forces_verification_and_never_runs_on_failure() {
+    for expected in ["verifyFailed", "cancelled", "damaged"] {
+        let c = Case::new();
+        fs::write(c.source(), b"hello world!").unwrap();
+        let src = inspect(c.source(), false).unwrap();
+        let dir = c.0.join(format!("{}.parts", src.name));
+        let flag = AtomicBool::new(false);
+        let options = kroivo::Options {
+            trash_original: true,
+            ..Default::default()
+        };
+        let result = kroivo::run_with_options(&src, &c.0, 6, options, &flag, |p| {
+            if p.verifying && p.index == 1 {
+                let next = dir.join("part-000002.bin");
+                match expected {
+                    "cancelled" => flag.store(true, Ordering::Relaxed),
+                    "damaged" => fs::remove_file(next).unwrap(),
+                    _ => fs::write(next, b"broken").unwrap(),
+                }
+            }
+        });
+        assert_eq!(result.unwrap_err().0, expected);
+        assert_eq!(fs::read(c.source()).unwrap(), b"hello world!");
+        assert!(!dir.exists());
+    }
+}
+
+#[test]
+fn replaced_original_is_never_trashed_even_with_matching_size_and_timestamp() {
+    let c = Case::new();
+    fs::write(c.source(), b"original").unwrap();
+    let src = inspect(c.source(), false).unwrap();
+    let options = kroivo::Options {
+        trash_original: true,
+        ..Default::default()
+    };
+    let flag = AtomicBool::new(false);
+    let out = kroivo::run_with_options(&src, &c.0, 8, options, &flag, |p| {
+        if p.verifying {
+            let time = fs::metadata(c.source()).unwrap().modified().unwrap();
+            fs::rename(c.source(), c.0.join("old")).unwrap();
+            fs::write(c.source(), b"replaced").unwrap();
+            fs::File::options()
+                .write(true)
+                .open(c.source())
+                .unwrap()
+                .set_modified(time)
+                .unwrap();
+        }
+    })
+    .unwrap();
+    assert!(!out.trashed);
+    assert_eq!(out.warning.unwrap().0, "kept");
+    assert_eq!(fs::read(c.source()).unwrap(), b"replaced");
+    assert_eq!(fs::read(join(&out.path).unwrap()).unwrap(), b"original");
+}
+
+#[test]
+fn trash_requires_previously_verified_parts_and_manifest_to_still_exist() {
+    for name in ["part-000001.bin", "kroivo.json"] {
+        let c = Case::new();
+        fs::write(c.source(), b"hello world!").unwrap();
+        let src = inspect(c.source(), false).unwrap();
+        let dir = c.0.join(format!("{}.parts", src.name));
+        let flag = AtomicBool::new(false);
+        let options = kroivo::Options {
+            trash_original: true,
+            ..Default::default()
+        };
+        let result = kroivo::run_with_options(&src, &c.0, 6, options, &flag, |p| {
+            if p.verifying && p.index == 1 {
+                fs::remove_file(dir.join(name)).unwrap();
+            }
+        });
+        assert!(result.is_err());
+        assert_eq!(fs::read(c.source()).unwrap(), b"hello world!");
+        assert!(!dir.exists());
+    }
+}

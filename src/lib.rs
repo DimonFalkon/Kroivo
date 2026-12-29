@@ -1,3 +1,4 @@
+use same_file::Handle;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -5,7 +6,7 @@ use std::{
     io::{self, Read, Write},
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 pub const MAX_PARTS: u64 = 999_999;
@@ -13,6 +14,61 @@ const MANIFEST: &str = "kroivo.json";
 const MAC: &str = "Join-macOS.command";
 const WIN: &str = "Join-Windows.cmd";
 const INFO: &str = "README.txt";
+const MAC_SCRIPT: &str = include_str!("../scripts/Join-macOS.command");
+fn windows_script() -> String {
+    include_str!("../scripts/Join-Windows.cmd")
+        .replace("\r\n", "\n")
+        .replace('\n', "\r\n")
+}
+const INSTRUCTIONS: &str = include_str!("../scripts/README.txt");
+
+#[derive(Clone, Copy, Default)]
+pub struct Options {
+    pub reserve: u64,
+    pub verify: bool,
+    pub trash_original: bool,
+    pub omit_scripts: bool,
+}
+
+#[derive(Debug)]
+pub struct Output {
+    pub path: PathBuf,
+    pub trashed: bool,
+    pub warning: Option<Problem>,
+}
+
+pub struct Space {
+    pub required: u64,
+    pub available: u64,
+}
+
+// Each output file occupies whole allocation units. Directory metadata and
+// concurrent disk activity can still change the actual space used.
+fn estimate(src: &Source, chunk: u64, options: Options, unit: u64) -> u64 {
+    let allocated = |bytes: u64| bytes.div_ceil(unit).saturating_mul(unit);
+    let mut total = options.reserve;
+    if src.parts.is_some() || chunk == 0 {
+        return total.saturating_add(allocated(src.size));
+    }
+    total = total
+        .saturating_add(allocated(chunk).saturating_mul(src.size / chunk))
+        .saturating_add(allocated(src.size % chunk))
+        .saturating_add(allocated(1024)); // manifest
+    if !options.omit_scripts {
+        for bytes in [MAC_SCRIPT.len(), windows_script().len(), INSTRUCTIONS.len()] {
+            total = total.saturating_add(allocated(bytes as u64));
+        }
+    }
+    total
+}
+
+pub fn space(src: &Source, base: &Path, chunk: u64, options: Options) -> io::Result<Space> {
+    let stats = fs2::statvfs(base)?;
+    Ok(Space {
+        available: stats.available_space(),
+        required: estimate(src, chunk, options, stats.allocation_granularity().max(1)),
+    })
+}
 
 #[derive(Debug)]
 pub struct Problem(pub &'static str, pub String);
@@ -32,6 +88,7 @@ pub struct Source {
     pub name: String,
     pub size: u64,
     pub parts: Option<Parts>,
+    modified: Option<SystemTime>,
 }
 #[derive(Clone, Debug)]
 pub struct Parts {
@@ -97,6 +154,7 @@ pub fn inspect(path: PathBuf, join: bool) -> Result<Source> {
             name,
             size: md.len(),
             parts: None,
+            modified: md.modified().ok(),
         });
     }
     let invalid = || error("invalid");
@@ -132,6 +190,7 @@ pub fn inspect(path: PathBuf, join: bool) -> Result<Source> {
         path,
         name: name.into(),
         size,
+        modified: None,
         parts: Some(Parts {
             chunk,
             count,
@@ -143,6 +202,7 @@ pub struct Report {
     pub done: u64,
     pub index: u64,
     pub seconds: f64,
+    pub verifying: bool,
 }
 struct Transfer<'a, F> {
     buf: Vec<u8>,
@@ -152,6 +212,7 @@ struct Transfer<'a, F> {
     emit: F,
     started: Instant,
     last: Instant,
+    verifying: bool,
 }
 impl<F: FnMut(Report)> Transfer<'_, F> {
     fn check(&self) -> Result<()> {
@@ -164,7 +225,7 @@ impl<F: FnMut(Report)> Transfer<'_, F> {
     fn copy(
         &mut self,
         input: &mut File,
-        output: &mut File,
+        output: &mut impl Write,
         mut left: u64,
         index: u64,
     ) -> Result<()> {
@@ -183,8 +244,34 @@ impl<F: FnMut(Report)> Transfer<'_, F> {
                     done: self.done,
                     index,
                     seconds: self.started.elapsed().as_secs_f64(),
+                    verifying: self.verifying,
                 });
             }
+        }
+        Ok(())
+    }
+
+    fn read_parts(&mut self, src: &Source, output: &mut impl Write) -> Result<()> {
+        let parts = src.parts.as_ref().ok_or(error("invalid"))?;
+        for i in 1..=parts.count {
+            self.check()?;
+            let file = src.path.join(part(i));
+            let size = parts.chunk.min(src.size - self.done);
+            if !file
+                .symlink_metadata()
+                .is_ok_and(|md| md.is_file() && md.len() == size)
+            {
+                return Err(Problem("damaged", part(i)));
+            }
+            self.copy(&mut File::open(file)?, output, size, i)?;
+        }
+        self.check()?;
+        if format!("{:x}", self.digest.finalize_reset()) != parts.sha {
+            return Err(error(if self.verifying {
+                "verifyFailed"
+            } else {
+                "checksum"
+            }));
         }
         Ok(())
     }
@@ -246,11 +333,24 @@ pub fn run(
     cancel: &AtomicBool,
     emit: impl FnMut(Report),
 ) -> Result<PathBuf> {
+    run_with_options(src, base, chunk, Options::default(), cancel, emit).map(|out| out.path)
+}
+
+pub fn run_with_options(
+    src: &Source,
+    base: &Path,
+    chunk: u64,
+    options: Options,
+    cancel: &AtomicBool,
+    emit: impl FnMut(Report),
+) -> Result<Output> {
     if !base.is_dir() {
         return Err(error("directory"));
     }
-    if fs2::available_space(base).is_ok_and(|n| n < src.size) {
-        return Err(error("space"));
+    match space(src, base, chunk, options) {
+        Ok(disk) if disk.available < disk.required => return Err(error("space")),
+        Err(_) if options.reserve > 0 => return Err(error("spaceUnknown")),
+        _ => {}
     }
     let mut io = Transfer {
         buf: vec![0; 4 * 1024 * 1024],
@@ -260,9 +360,10 @@ pub fn run(
         emit,
         started: Instant::now(),
         last: Instant::now(),
+        verifying: false,
     };
     io.check()?;
-    if let Some(parts) = &src.parts {
+    if src.parts.is_some() {
         let dest = base.join(&src.name);
         if dest.try_exists()? {
             return Err(error("exists"));
@@ -270,29 +371,18 @@ pub fn run(
         let mut scratch = Scratch::new(base, &format!(".kroivo-joining-{}", std::process::id()))?;
         let temp = scratch.dir.join("partial");
         let mut output = scratch.create("partial")?;
-        for i in 1..=parts.count {
-            io.check()?;
-            let file = src.path.join(part(i));
-            let size = parts.chunk.min(src.size - io.done);
-            if !file
-                .symlink_metadata()
-                .is_ok_and(|md| md.is_file() && md.len() == size)
-            {
-                return Err(Problem("damaged", part(i)));
-            }
-            io.copy(&mut File::open(file)?, &mut output, size, i)?;
-        }
-        io.check()?;
-        if format!("{:x}", io.digest.finalize()) != parts.sha {
-            return Err(error("checksum"));
-        }
+        io.read_parts(src, &mut output)?;
         output.sync_all()?;
         drop(output);
         if cancel.load(Ordering::Relaxed) {
             return Err(error("cancelled"));
         }
         publish(&temp, &dest)?;
-        return Ok(dest);
+        return Ok(Output {
+            path: dest,
+            trashed: false,
+            warning: None,
+        });
     }
 
     if chunk == 0 || src.size.div_ceil(chunk) > MAX_PARTS {
@@ -301,48 +391,118 @@ pub fn run(
     let count = src.size.div_ceil(chunk);
     let mut input = File::open(&src.path)?;
     let before = input.metadata()?;
-    if before.len() != src.size || !before.is_file() {
+    if before.len() != src.size || !before.is_file() || before.modified().ok() != src.modified {
         return Err(error("changed"));
     }
     let mut scratch = Scratch::new(base, &format!("{}.parts", src.name))?;
     let dir = scratch.dir.clone();
+    let mut stamps = Vec::new();
     for i in 1..=count {
         io.check()?;
         let mut out = File::create_new(dir.join(part(i)))?;
         scratch.written = i;
         io.copy(&mut input, &mut out, chunk.min(src.size - io.done), i)?;
         out.sync_all()?;
+        if options.trash_original {
+            drop(out);
+            stamps.push(dir.join(part(i)).symlink_metadata()?.modified()?);
+        }
     }
     let after = input.metadata()?;
     if after.len() != src.size || before.modified().ok() != after.modified().ok() {
         return Err(error("changed"));
     }
     io.check()?;
+    let sha = format!("{:x}", io.digest.finalize_reset());
     let data = json!({"version":1,"name":src.name,"size":src.size,"chunk":chunk,
-        "count":count,"sha256":format!("{:x}",io.digest.finalize())});
+        "count":count,"sha256":sha});
     let mut save = |name: &'static str, text: &str| -> io::Result<()> {
         let mut file = scratch.create(name)?;
         file.write_all(text.as_bytes())?;
         file.sync_all()
     };
-    save(MAC, include_str!("../scripts/Join-macOS.command"))?;
-    #[cfg(unix)]
+    if !options.omit_scripts {
+        save(MAC, MAC_SCRIPT)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(dir.join(MAC), fs::Permissions::from_mode(0o755))?;
+        }
+        save(WIN, &windows_script())?;
+        save(INFO, INSTRUCTIONS)?;
+    }
+    let manifest = serde_json::to_string_pretty(&data).unwrap();
+    save(MANIFEST, &manifest)?;
+    io.check()?;
+    if options.verify || options.trash_original {
+        io.verifying = true;
+        io.done = 0;
+        io.started = Instant::now();
+        // Compare with the digest computed from the input, never a substituted manifest.
+        let written = Source {
+            path: dir.clone(),
+            name: src.name.clone(),
+            size: src.size,
+            parts: Some(Parts { chunk, count, sha }),
+            modified: None,
+        };
+        io.read_parts(&written, &mut io::sink())?;
+        // A part already read might have been removed or edited while later
+        // parts were being verified. Recheck before releasing the original.
+        for (index, stamp) in stamps.into_iter().enumerate() {
+            io.check()?;
+            let file = dir.join(part(index as u64 + 1));
+            let size = chunk.min(src.size - index as u64 * chunk);
+            if !file.symlink_metadata().is_ok_and(|md| {
+                md.is_file() && md.len() == size && md.modified().ok() == Some(stamp)
+            }) {
+                return Err(error("verifyFailed"));
+            }
+        }
+        let file = dir.join(MANIFEST);
+        let md = file.symlink_metadata()?;
+        if !md.is_file()
+            || md.len() != manifest.len() as u64
+            || fs::read_to_string(file)? != manifest
+        {
+            return Err(error("verifyFailed"));
+        }
+    }
+    io.check()?;
+    // Commit the verified copy before attempting any action on the original.
+    let path = std::mem::take(&mut scratch.dir);
+    let warning = if options.trash_original {
+        recycle(src, input, cancel).err()
+    } else {
+        None
+    };
+    Ok(Output {
+        path,
+        trashed: options.trash_original && warning.is_none(),
+        warning,
+    })
+}
+
+fn recycle(src: &Source, input: File, cancel: &AtomicBool) -> Result<()> {
+    let current = src.path.symlink_metadata()?;
+    if !current.is_file()
+        || current.len() != src.size
+        || Some(current.modified()?) != src.modified
+        || Handle::from_file(input)? != Handle::from_path(&src.path)?
+        || cancel.load(Ordering::Relaxed)
     {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(dir.join(MAC), fs::Permissions::from_mode(0o755))?;
+        return Err(error("kept"));
     }
-    save(
-        WIN,
-        &include_str!("../scripts/Join-Windows.cmd")
-            .replace("\r\n", "\n")
-            .replace('\n', "\r\n"),
-    )?;
-    save(INFO, include_str!("../scripts/README.txt"))?;
-    save(MANIFEST, &serde_json::to_string_pretty(&data).unwrap())?;
-    if cancel.load(Ordering::Relaxed) {
-        return Err(error("cancelled"));
-    }
-    Ok(std::mem::take(&mut scratch.dir))
+    #[cfg(target_os = "macos")]
+    let result = {
+        use trash::macos::{DeleteMethod, TrashContextExtMacos};
+        let mut context = trash::TrashContext::default();
+        context.set_delete_method(DeleteMethod::NsFileManager);
+        context.delete(&src.path)
+    };
+    #[cfg(not(target_os = "macos"))]
+    let result = trash::delete(&src.path);
+    result.map_err(|e| Problem("trashFailed", e.to_string()))
 }
 
 // Atomic publication without replacing a file created while we were working.

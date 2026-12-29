@@ -110,6 +110,21 @@ nav button[aria-pressed="true"]::after {
   height: 2px;
   background: currentColor;
 }
+#update {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: -10px 0 10px;
+  padding: 2px 4px 2px 12px;
+  min-height: 36px;
+  background: var(--surface);
+  border-radius: 9px;
+  font-size: 13px;
+}
+#updateStatus { flex: 1; overflow-wrap: anywhere }
+#updateAction { color: var(--accent); padding-inline: 8px; white-space: nowrap }
+#hideUpdate { color: var(--muted) }
+#hideUpdate svg { width: 16px; height: 16px }
 #drop {
   position: relative;
   display: flex;
@@ -125,7 +140,7 @@ nav button[aria-pressed="true"]::after {
   border-radius: 12px;
 }
 #drop.empty { cursor: pointer }
-#drop.selected { min-height: 132px; padding: 12px 40px }
+#drop.selected { min-height: 128px; padding: 10px 40px }
 #drop.selected #desc { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
 #drop.selected #parts { margin-top: 12px }
 #drop.empty:hover { border-color: var(--muted) }
@@ -165,7 +180,7 @@ h1 {
 .primary:hover:not(:disabled), #pick.primary:hover { background-color: var(--ink); opacity: .87 }
 #settings { margin-top: 8px }
 .row { min-height: 64px; gap: 16px; padding: 8px 0 }
-.row + .row:last-child { border-top: 1px solid var(--line) }
+#settings .row:last-child, #options .row + .row { border-top: 1px solid var(--line) }
 .label { min-width: 0 }
 strong, b { font-weight: 500 }
 small, #foot { display: block; color: var(--muted); font-size: 13px; line-height: 1.4 }
@@ -173,7 +188,7 @@ small { margin-top: 2px }
 #dest { text-overflow: ellipsis; overflow: hidden; white-space: nowrap; text-align: left; direction: rtl; unicode-bidi: plaintext }
 .controls { gap: 8px }
 .select { position: relative }
-.field, select, input {
+.field, select, input[type="text"] {
   border: 1px solid var(--border);
   font-size: 13px;
   height: 32px;
@@ -182,7 +197,23 @@ small { margin-top: 2px }
 #browse, #preset { width: 116px; flex-shrink: 0 }
 select { appearance: none; -webkit-appearance: none; padding-right: 28px }
 .select svg { position: absolute; top: 8px; right: 8px; width: 16px; height: 16px }
-input { cursor: text; width: 80px; text-align: right }
+input[type="text"] { cursor: text; width: 80px; text-align: right }
+input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent); margin: 0; flex: none }
+label { cursor: pointer }
+#disk, #trashRow { display: flex; align-items: center; gap: 8px }
+#trashRow { color: var(--secondary); font-size: 13px; min-height: 32px }
+#disk { gap: 2px; margin-top: 2px }
+#diskText { margin: 0; font-size: 12px }
+#diskText.short { color: var(--danger); font-weight: 500 }
+#refreshSpace { min-width: 22px; min-height: 22px; color: var(--secondary) }
+#refreshSpace svg { width: 15px; height: 15px }
+#options { width: min(450px, 94vw); max-height: 94vh; padding: 14px 20px }
+#options .heading { margin-bottom: 6px }
+#options .row { min-height: 60px; padding-right: 6px }
+#options h3 { margin: 12px 0 0; color: var(--accent); font-size: 13px }
+#options small { font-size: 12px }
+#reserve { min-width: 92px }
+#reserveNote { color: var(--muted); font-size: 12px }
 #verifyRow span { color: var(--secondary); font-size: 13px }
 #err { color: var(--danger); padding-block: 8px; overflow-wrap: anywhere; font-size: 13px }
 footer { min-height: 60px; padding-top: 8px; gap: 16px; border-top: 1px solid var(--line) }
@@ -213,6 +244,7 @@ dialog p { color: var(--secondary); font-size: 13px; line-height: 1.5; margin-to
   .row { min-height: 60px }
   #drop { padding: 12px 24px; min-height: 144px }
   nav { gap: 16px }
+  .tools { gap: 0 }
   footer { min-height: 52px }
   #drop.selected { min-height: 116px; padding-block: 8px }
   #fileIcon { width: 36px; height: 36px; margin-bottom: 8px }
