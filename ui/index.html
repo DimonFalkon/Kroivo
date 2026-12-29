@@ -1,15 +1,17 @@
 <!doctype html>
-<html lang="__LANG__" data-theme="__THEME__">
+<!-- Copyright (C) 2026 DimonFalkon. GPL-3.0-only. See NOTICE for the section 7(b) attribution term. -->
+<html lang="__LANG__" data-system="__SYSTEM__" data-theme="__THEME__">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
   <title>Kroivo</title>
   <style>/*STYLES*/</style>
 </head>
 <body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
   <defs>
+    <symbol id="historyIcon" viewBox="0 0 24 24"><path d="M3 10a9 9 0 1 1 1.6 7M3 5v5h5m4-3v5l3 2"/></symbol>
     <symbol id="sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.3"/><path d="M12 1.5V4m0 16v2.5M1.5 12H4m16 0h2.5M4.6 4.6l1.8 1.8m11.2 11.2 1.8 1.8M4.6 19.4l1.8-1.8M17.6 6.4l1.8-1.8"/></symbol>
     <symbol id="moon" viewBox="0 0 24 24"><path d="M20.9 14.2A9.2 9.2 0 0 1 9.8 3.1a9.1 9.1 0 1 0 11.1 11.1Z"/></symbol>
     <symbol id="help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9 9.5a3 3 0 1 1 5 2.2c-1.6 1-2 1.3-2 2.3m0 2.6v.1"/></symbol>
@@ -27,13 +29,14 @@
 </svg>
 <main>
   <header>
-    <div class="brand"><div class="mark" aria-hidden="true"><!--LOGO--></div>Kroivo</div>
+    <button class="brand" id="aboutButton" aria-haspopup="dialog"><span class="mark" aria-hidden="true"><!--LOGO--></span>Kroivo</button>
     <nav>
       <button id="splitTab" data-t="split"></button>
       <button id="joinTab" data-t="join"></button>
     </nav>
     <div class="tools">
       <button id="language"></button>
+      <button id="historyButton"><svg><use href="#historyIcon"/></svg><i hidden id="badge"></i></button>
       <button id="theme"><svg><use href="#moon"/></svg></button>
       <button id="optionsButton" aria-haspopup="dialog"><svg><use href="#sliders"/></svg></button>
       <button id="helpButton"><svg><use href="#help"/></svg></button>
@@ -46,23 +49,26 @@
     <button id="hideUpdate"><svg><use href="#close"/></svg></button>
   </aside>
 
+  <button id="resumeHint" class="link" hidden></button>
   <section id="drop">
     <button id="clear" hidden><svg><use href="#close"/></svg></button>
     <svg id="fileIcon" aria-hidden="true"><use href="#document"/></svg>
     <h1 id="heading" aria-live="polite"></h1>
     <p id="desc"></p>
     <div id="parts" aria-hidden="true" hidden></div>
-    <button id="pick"></button>
+    <div id="pickers"><button id="pick"></button><button id="morePick"></button></div>
+    <button id="listButton" class="link" hidden></button>
     <div id="progress" hidden>
       <div class="track" role="progressbar" aria-valuemin="0" aria-valuemax="100"><div id="fill"></div></div>
-      <div class="status"><span id="bytes"></span><b id="percent"></b></div>
+      <div class="status"><span id="bytes"></span><b id="percent"></b></div><small id="eta"></small>
     </div>
   </section>
 
   <div id="settings">
     <div class="row" id="sizeRow">
-      <div class="label"><strong data-t="size"></strong><small id="hint"></small></div>
+      <div class="label"><strong id="sizeTitle" data-t="size"></strong><small id="hint"></small></div>
       <div class="controls">
+        <input id="pieces" inputmode="numeric" type="text" maxlength="6" value="2" hidden>
         <input type="text" inputmode="decimal" id="amount" maxlength="7" value="49" hidden>
         <div class="select">
           <select id="unit" hidden><option value="1000000000"></option><option value="1000000"></option></select>
@@ -72,8 +78,9 @@
       </div>
     </div>
     <div class="row" id="verifyRow" hidden>
-      <strong data-t="verify"></strong><span>SHA-256</span>
+      <div class="label"><strong data-t="verify"></strong><small id="integrity"></small></div><button id="rescan" class="field" data-t="rescan"></button>
     </div>
+    <div class="row" id="passwordRow" hidden><label for="joinPassword" data-t="secret"></label><input id="joinPassword" type="password" maxlength="256" autocomplete="off"></div>
     <div class="row">
       <div class="label">
         <strong data-t="output"></strong><span id="reserveNote"></span><small id="dest"></small>
@@ -84,11 +91,12 @@
       </div>
       <button id="browse" class="field" data-t="change"></button>
     </div>
+    <div class="extras" id="extras" hidden><button class="link" id="protect" data-t="protect"></button><small id="modeHint"></small></div>
   </div>
   <p role="alert" id="err" hidden></p>
   <footer hidden>
     <label id="trashRow" hidden><input type="checkbox" id="trash"><span data-t="trash"></span></label>
-    <p id="foot"></p><button id="action" class="primary"></button>
+    <p id="foot"></p><button id="pause" class="field" hidden></button><button id="copy" class="link" hidden></button><button id="action" class="primary"></button>
   </footer>
 </main>
 <dialog id="options" aria-labelledby="optionsTitle">
@@ -101,6 +109,9 @@
     <span><strong data-t="autoOpen"></strong><small data-t="autoOpenHint"></small></span>
     <input id="autoOpen" type="checkbox">
   </label>
+  <label class="row"><strong data-t="appearance"></strong><span class="select"><select id="themeChoice"><option value="system" data-t="system"></option><option value="light" data-t="light"></option><option value="dark" data-t="dark"></option></select><svg><use href="#down"/></svg></span></label>
+  <label class="row"><strong data-t="notify"></strong><input type="checkbox" id="notify"></label>
+  <label class="row"><strong data-t="awake"></strong><input type="checkbox" id="awake"></label>
   <h3 data-t="whenSplit"></h3>
   <label class="row">
     <span><strong data-t="verifyParts"></strong><small id="verifyHint"></small></span>
@@ -113,8 +124,34 @@
 </dialog>
 <dialog id="modal">
   <div class="heading"><h2 data-t="help"></h2><button id="dismiss"><svg><use href="#close"/></svg></button></div>
+  <button class="link" id="showAbout" data-t="about"></button>
   <h3 data-t="split"></h3><p data-t="helpSplit"></p>
   <h3 data-t="join"></h3><p data-t="helpJoin"></p><p data-t="helpScripts"></p>
+</dialog>
+<dialog id="advanced" aria-labelledby="advTitle">
+  <div class="heading"><h2 id="advTitle" data-t="protect"></h2><button data-close><svg><use href="#close"/></svg></button></div>
+  <label class="row"><span><strong data-t="lock"></strong><small data-t="lockHint"></small></span><input type="checkbox" id="encrypt"></label>
+  <div id="secretFields" hidden><label><span data-t="secret"></span><input id="secret" type="password" autocomplete="new-password" maxlength="256"></label><label><span data-t="repeat"></span><input type="password" id="confirmSecret" autocomplete="new-password" maxlength="256"></label><small id="pwIssue" role="status"></small></div>
+  <label class="row"><span><strong data-t="recovery"></strong><small id="recoveryHint"></small></span><input type="checkbox" id="recovery"></label>
+  <button class="primary" data-close data-t="ok"></button>
+</dialog>
+<dialog id="library" aria-labelledby="libraryTitle">
+  <div class="heading"><h2 id="libraryTitle" data-t="recent"></h2><button data-close><svg><use href="#close"/></svg></button></div>
+  <div id="unfinished"></div><div id="past"></div><button id="erase" class="link" data-t="erase"></button>
+</dialog>
+<dialog id="queue" aria-labelledby="queueTitle">
+  <div class="heading"><h2 id="queueTitle" data-t="queue"></h2><button data-close><svg><use href="#close"/></svg></button></div>
+  <div id="queueList"></div>
+</dialog>
+<dialog id="about" aria-labelledby="aboutTitle">
+  <div class="heading"><h2 id="aboutTitle" data-t="about"></h2><button data-close><svg><use href="#close"/></svg></button></div>
+  <div class="profile"><img src="data:image/jpeg;base64,__AVATAR__" width="72" height="72" alt="DimonFalkon">
+  <div><h2>DimonFalkon</h2><button class="link" id="github">github.com/DimonFalkon ↗</button></div></div>
+  <p data-t="aboutText"></p>
+  <div class="row"><strong>Kroivo &nbsp; __VERSION__</strong><button class="link" id="repo" data-t="repo"></button></div>
+  <p data-t="licenseHint"></p>
+  <details><summary>GNU GPL v3.0 · § 7(b)</summary><pre>__LICENSE__</pre></details>
+  <small>© 2026 DimonFalkon</small>
 </dialog>
 <script>/*APP*/</script>
 </body></html>

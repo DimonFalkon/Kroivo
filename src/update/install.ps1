@@ -1,3 +1,4 @@
+# Copyright (C) 2026 DimonFalkon. GPL-3.0-only. See NOTICE for the section 7(b) attribution term.
 $ErrorActionPreference = 'Stop'
 $parent = [Diagnostics.Process]::GetProcessById([int]$env:KROIVO_PID)
 $null = $parent.Handle

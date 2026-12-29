@@ -1,6 +1,10 @@
+// Copyright (C) 2026 DimonFalkon. GPL-3.0-only. See NOTICE for the section 7(b) attribution term.
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+mod desktop;
 mod update;
+use base64::prelude::*;
+use zeroize::Zeroizing;
 
 use kroivo::{Options, Problem, Source};
 use serde::{Deserialize, Serialize};
@@ -26,6 +30,9 @@ enum Msg {
     Drag(bool),
     Drop(Vec<PathBuf>),
     Progress(kroivo::Report),
+    Selected(kroivo::Result<Vec<Source>>, Option<desktop::Journal>),
+    Item(usize, u64),
+    Completed(usize, PathBuf),
     Space(u64, Option<kroivo::Space>),
     End(kroivo::Result<kroivo::Output>),
     Available(update::Release),
@@ -34,15 +41,38 @@ enum Msg {
 }
 
 // Only non-destructive preferences may survive a change of source.
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 struct Preferences {
     reserve_gb: u8,
     verify: bool,
     omit_scripts: bool,
     auto_open: bool,
+    #[serde(default = "enabled")]
+    notify: bool,
+    #[serde(default = "enabled")]
+    awake: bool,
+    size_limit: u64,
+    count: u64,
 }
 
+fn enabled() -> bool {
+    true
+}
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            reserve_gb: 0,
+            verify: false,
+            omit_scripts: false,
+            auto_open: false,
+            notify: true,
+            awake: true,
+            size_limit: 49_000_000_000,
+            count: 0,
+        }
+    }
+}
 impl Preferences {
     fn parse(value: Value) -> Self {
         serde_json::from_value(value)
@@ -63,7 +93,7 @@ impl Preferences {
 
 fn destination(src: &Source, folder: &Option<PathBuf>) -> PathBuf {
     folder.clone().unwrap_or_else(|| {
-        if src.parts.is_some() {
+        if src.parts.is_some() && src.path.is_dir() {
             src.path.clone()
         } else {
             src.path.parent().unwrap().to_owned()
@@ -122,12 +152,13 @@ fn main() {
     let drag = events.create_proxy();
     let proxy = events.create_proxy();
     let dark = preference("theme", "dark");
+    let mut system = !dark && !preference("theme", "light");
     let (theme, bg) = appearance(dark);
     let builder = WindowBuilder::new()
         .with_title("Kroivo")
-        .with_inner_size(LogicalSize::new(608., 436.))
-        .with_min_inner_size(LogicalSize::new(492., 400.))
-        .with_theme(Some(theme))
+        .with_inner_size(LogicalSize::new(656., 520.))
+        .with_min_inner_size(LogicalSize::new(510., 440.))
+        .with_theme((!system).then_some(theme))
         .with_background_color(bg);
     #[cfg(target_os = "macos")]
     let builder = {
@@ -137,6 +168,13 @@ fn main() {
             .with_titlebar_transparent(true)
     };
     let window = builder.build(&events).expect("Window");
+    let dark = if system {
+        window.theme() == Theme::Dark
+    } else {
+        dark
+    };
+    let (_, bg) = appearance(dark);
+    window.set_background_color(Some(bg));
     let mut english = preference("language", "en");
     let mut prefs = Preferences::parse(
         settings()
@@ -145,11 +183,24 @@ fn main() {
             .unwrap_or_default(),
     );
     let html = include_str!("../ui/index.html")
+        .replace("__VERSION__", env!("CARGO_PKG_VERSION"))
+        .replace(
+            "__AVATAR__",
+            &BASE64_STANDARD.encode(include_bytes!("../packaging/developer.jpg")),
+        )
+        .replace(
+            "__LICENSE__",
+            &concat!(include_str!("../NOTICE"), "\n", include_str!("../LICENSE"))
+                .replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;"),
+        )
+        .replace("__SYSTEM__", if system { "true" } else { "false" })
         .replace("/*STYLES*/", include_str!("../ui/style.css"))
         .replace("__THEME__", if dark { "dark" } else { "light" })
         .replace("<!--LOGO-->", include_str!("../packaging/icon.svg"))
         .replace("/*APP*/", include_str!("../ui/app.js"))
-        .replace("/*PREFS*/", &json!(prefs).to_string())
+        .replace("__PREFS__", &json!(prefs).to_string())
         .replace("__LANG__", if english { "en" } else { "ru" });
     let web = WebViewBuilder::new()
         .with_background_color(bg)
@@ -189,7 +240,14 @@ fn main() {
     let send = move |v: Value| {
         let _ = web.evaluate_script(&format!("receive({v})"));
     };
-    let mut source: Option<Source> = None;
+    let mut sources: Vec<Source> = Vec::new();
+    let mut journals = desktop::pending();
+    let mut journal: Option<desktop::Journal> = None;
+    let mut selecting = false;
+    let mut completed = 0;
+    let mut resumable = false;
+    let pause = Arc::new(AtomicBool::new(false));
+    let suspend = Arc::new(AtomicBool::new(false));
     let mut folder: Option<PathBuf> = None;
     let mut result: Option<PathBuf> = None;
     let mut busy = false;
@@ -206,6 +264,15 @@ fn main() {
         *flow = ControlFlow::Wait;
         let msg = match event {
             Event::WindowEvent {
+                event: WindowEvent::ThemeChanged(theme),
+                ..
+            } if system => {
+                let dark = theme == Theme::Dark;
+                window.set_background_color(Some(appearance(dark).1));
+                send(json!({"event":"theme","dark":dark,"system":true}));
+                return;
+            }
+            Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
@@ -217,7 +284,11 @@ fn main() {
                     let ok = rfd::MessageDialog::new()
                         .set_title("Kroivo")
                         .set_parent(&window)
-                        .set_description(if english {
+                        .set_description(if resumable && english {
+                            "Save this split and the remaining queue for later and quit?"
+                        } else if resumable {
+                            "Сохранить текущее разделение и остаток очереди перед выходом?"
+                        } else if english {
                             "Cancel the current operation and quit?"
                         } else {
                             "Отменить операцию и выйти?"
@@ -226,7 +297,11 @@ fn main() {
                         .show();
                     if ok == rfd::MessageDialogResult::Yes {
                         exiting = true;
-                        cancel.store(true, Ordering::Relaxed);
+                        if resumable {
+                            suspend.store(true, Ordering::Relaxed)
+                        } else {
+                            cancel.store(true, Ordering::Relaxed)
+                        }
                     }
                 }
                 return;
@@ -234,7 +309,7 @@ fn main() {
             Event::UserEvent(m) => m,
             _ => return,
         };
-        let (path, join) = match msg {
+        let (paths, mode, pending) = match msg {
             Msg::Request(v) if v["cmd"] == "checkUpdate" && !checked => {
                 checked = true;
                 let proxy = proxy.clone();
@@ -288,9 +363,18 @@ fn main() {
                     "short":disk.is_some_and(|d| d.available < d.required)}));
                 return;
             }
+            Msg::Item(i, chunk) => {
+                send(json!({"event":"item","index":i,"chunk":chunk}));
+                return;
+            }
+            Msg::Completed(i, path) => {
+                desktop::log(&sources[i], &path);
+                completed = i + 1;
+                return;
+            }
             Msg::Progress(p) => {
                 send(json!({"event":"progress","done":p.done,"index":p.index,
-                    "seconds":p.seconds,"verifying":p.verifying}));
+                    "seconds":p.seconds,"verifying":p.verifying,"stage":p.stage,"total":p.total}));
                 return;
             }
             Msg::End(res) => {
@@ -299,13 +383,25 @@ fn main() {
                     *flow = ControlFlow::Exit;
                     return;
                 }
+                if prefs.notify && !matches!(&res, Err(Problem("cancelled" | "suspended", _))) {
+                    desktop::notify(res.is_ok(), english)
+                }
+                journals = desktop::pending();
+                send(desktop::library(&journals));
                 match res {
                     Ok(out) => {
                         send(json!({"event":"done","path":out.path.to_string_lossy(),
-                            "trashed":out.trashed,"warning":out.warning.map(problem)}));
+                            "trashed":out.trashed,"warning":out.warning.map(problem),"repaired":out.repaired,"total":sources.len()}));
                         result = Some(out.path);
                     }
-                    Err(e) => send(problem(e)),
+                    Err(e) => {
+                        if completed > 0 && completed < sources.len() {
+                            sources.drain(..completed);
+                            journal = None;
+                            send(desktop::source(&sources, &folder, &journal))
+                        }
+                        send(problem(e))
+                    }
                 }
                 return;
             }
@@ -317,31 +413,135 @@ fn main() {
             Msg::Request(v) if v["cmd"] == "theme" => {
                 let dark = v["dark"] == true;
                 let (theme, bg) = appearance(dark);
-                window.set_theme(Some(theme));
-                window.set_background_color(Some(bg));
-                save_preference("theme", if dark { "dark" } else { "light" });
+                system = v["system"] == true;
+                window.set_theme((!system).then_some(theme));
+                let dark = if system {
+                    window.theme() == Theme::Dark
+                } else {
+                    dark
+                };
+                window.set_background_color(Some(if system { appearance(dark).1 } else { bg }));
+                save_preference(
+                    "theme",
+                    if system {
+                        "system"
+                    } else if dark {
+                        "dark"
+                    } else {
+                        "light"
+                    },
+                );
+                send(json!({"event":"theme","dark":dark,"system":system}));
                 return;
             }
             Msg::Request(v) if v["cmd"] == "cancel" => {
                 cancel.store(true, Ordering::Relaxed);
                 return;
             }
-            _ if busy => return,
+            Msg::Request(v) if v["cmd"] == "pause" => {
+                pause.store(v["paused"] == true, Ordering::Relaxed);
+                return;
+            }
+            Msg::Request(v) if v["cmd"] == "library" => {
+                send(desktop::library(&journals));
+                return;
+            }
+            Msg::Request(v) if v["cmd"] == "profile" => {
+                desktop::profile(v["repo"] == true);
+                return;
+            }
+            Msg::Selected(res, resume) => {
+                selecting = false;
+                match res {
+                    Ok(list) => {
+                        let join = list[0].parts.is_some();
+                        if sources.first().is_some_and(|s| s.parts.is_some() != join)
+                            || journal.is_some()
+                        {
+                            folder = None
+                        }
+                        if let Some(j) = &resume {
+                            folder = j.pending.dir.parent().map(|p| p.to_owned())
+                        }
+                        if list.len() > 1 && folder.is_none() {
+                            folder = Some(destination(&list[0], &None));
+                        }
+                        journal = resume;
+                        sources = list;
+                        result = None;
+                        send(desktop::source(&sources, &folder, &journal))
+                    }
+                    Err(e) => send(problem(e)),
+                }
+                return;
+            }
+            _ if busy || selecting => return,
             Msg::Drag(on) => {
                 send(json!({"event":"drag","on":on}));
                 return;
             }
-            Msg::Drop(mut paths) => {
+            Msg::Drop(paths) => {
                 send(json!({"event":"drag","on":false}));
-                if paths.len() != 1 {
-                    send(problem(Problem("single", String::new())));
+                (paths, None, None)
+            }
+            Msg::Request(mut v) => match v["cmd"].as_str().unwrap_or_default() {
+                "resume" => {
+                    let Some(j) = v["index"]
+                        .as_u64()
+                        .and_then(|i| journals.get(i as usize))
+                        .cloned()
+                    else {
+                        return;
+                    };
+                    let mut paths = vec![j.pending.source.clone()];
+                    paths.extend(j.pending.remaining.iter().map(|(p, _)| p.clone()));
+                    (paths, Some(false), Some(j))
+                }
+                "forget" => {
+                    if let Some(job) = v["index"].as_u64().and_then(|i| journals.get(i as usize))
+                        && journal.as_ref().is_none_or(|j| j.ticket != job.ticket)
+                    {
+                        let _ = std::fs::remove_file(&job.ticket);
+                        journals = desktop::pending();
+                        send(desktop::library(&journals));
+                    }
                     return;
                 }
-                let path = paths.remove(0);
-                let join = path.is_dir();
-                (path, join)
-            }
-            Msg::Request(v) => match v["cmd"].as_str().unwrap_or_default() {
+                "historyClear" => {
+                    save_preference("history.json", "[]");
+                    send(desktop::library(&journals));
+                    return;
+                }
+                "historyOpen" => {
+                    if let Some(p) = v["index"].as_u64().and_then(|i| {
+                        desktop::history()
+                            .get(i as usize)
+                            .and_then(|h| h["path"].as_str())
+                            .map(PathBuf::from)
+                    }) {
+                        let dir = if p.is_dir() {
+                            Some(p.as_path())
+                        } else {
+                            p.parent()
+                        };
+                        if let Some(dir) = dir.filter(|d| d.is_dir()) {
+                            let _ = open_folder(dir);
+                        }
+                    }
+                    return;
+                }
+                "copy" => {
+                    send(
+                        json!({"event":"copied","ok":desktop::copy(v["text"].as_str().unwrap_or(""))}),
+                    );
+                    return;
+                }
+                "refresh" => {
+                    if sources.len() != 1 || sources[0].parts.is_none() {
+                        return;
+                    }
+                    (vec![sources[0].path.clone()], Some(true), None)
+                }
                 "installUpdate" => {
                     if let Some(release) = available.clone() {
                         downloading = true;
@@ -360,7 +560,8 @@ fn main() {
                     return;
                 }
                 "reset" => {
-                    source = None;
+                    sources.clear();
+                    journal = None;
                     folder = None;
                     result = None;
                     return;
@@ -379,28 +580,70 @@ fn main() {
                     return;
                 }
                 "preferences" => {
-                    prefs = Preferences::parse(v["prefs"].clone());
+                    let changed = Preferences::parse(v["prefs"].clone());
+                    prefs = Preferences {
+                        size_limit: prefs.size_limit,
+                        count: prefs.count,
+                        ..changed
+                    };
                     save_preference("options.json", &json!(prefs).to_string());
                     return;
                 }
                 "space" | "start" => {
-                    let Some(src) = source.clone() else {
+                    let Some(src) = sources.first() else {
                         send(problem(Problem("chooseFile", String::new())));
                         return;
                     };
-                    let base = destination(&src, &folder);
-                    let chunk = v["chunk"].as_u64().unwrap_or(0);
-                    let mut options = prefs.options();
+                    let base = destination(src, &folder);
+                    let mut plan = desktop::Plan {
+                        opts: prefs.options(),
+                        limit: v["chunk"].as_u64().unwrap_or(0),
+                        count: v["count"].as_u64().unwrap_or(0),
+                        encrypted: v["encrypted"] == true,
+                        recovery: v["recovery"] == true,
+                        resume: journal.clone(),
+                    };
+                    if let Some(j) = &journal {
+                        plan.opts = j.pending.options;
+                        plan.count = j.pending.count;
+                        plan.opts.trash_original = false;
+                        plan.encrypted = j.pending.salt.is_some();
+                        plan.recovery = j.pending.recovery;
+                    }
                     if v["cmd"] == "space" {
                         let id = v["id"].as_u64().unwrap_or_default();
                         let proxy = proxy.clone();
+                        let list = sources.clone();
                         std::thread::spawn(move || {
-                            let disk = kroivo::space(&src, &base, chunk, options).ok();
+                            let disk = plan.space(&list, &base);
                             let _ = proxy.send_event(Msg::Space(id, disk));
                         });
                         return;
                     }
-                    if src.parts.is_none() && v["trash"] == true {
+                    if src.parts.is_none() && journal.is_none() {
+                        if (plan.count == 0 && !(1_000_000..=50_000_000_000).contains(&plan.limit))
+                            || plan.count > kroivo::MAX_PARTS
+                            || sources.iter().any(|s| {
+                                plan.chunk(s, 0) == 0
+                                    || s.size.div_ceil(plan.chunk(s, 0)) > kroivo::MAX_PARTS
+                                    || plan.count > 0 && s.size < plan.count
+                            })
+                        {
+                            send(problem(Problem("badSize", String::new())));
+                            return;
+                        }
+                        prefs.count = plan.count;
+                        if plan.count == 0 {
+                            prefs.size_limit = plan.limit;
+                        }
+                        save_preference("options.json", &json!(prefs).to_string());
+                    }
+                    if sources.len() == 1
+                        && !src.folder()
+                        && journal.is_none()
+                        && src.parts.is_none()
+                        && v["trash"] == true
+                    {
                         let question = if english {
                             "Move the original to the Trash after splitting and verifying all parts?"
                         } else {
@@ -417,19 +660,80 @@ fn main() {
                             send(json!({"event":"declined"}));
                             return;
                         }
-                        options.trash_original = true;
+                        plan.opts.trash_original = true;
+                    }
+                    let password = Zeroizing::new(match v["password"].take() {
+                        Value::String(p) => p,
+                        _ => String::new(),
+                    });
+                    if (src.encrypted() || plan.encrypted) && password.is_empty() {
+                        send(problem(Problem("password", String::new())));
+                        return;
                     }
                     busy = true;
                     result = None;
+                    completed = 0;
+                    resumable = src.parts.is_none() && settings().is_some();
                     cancel.store(false, Ordering::Relaxed);
+                    pause.store(false, Ordering::Relaxed);
+                    suspend.store(false, Ordering::Relaxed);
                     let flag = cancel.clone();
+                    let hold = pause.clone();
+                    let stop = suspend.clone();
                     let proxy = proxy.clone();
+                    let list = sources.clone();
+                    let awake = prefs.awake;
                     std::thread::spawn(move || {
-                        let res =
-                            kroivo::run_with_options(&src, &base, chunk, options, &flag, |r| {
-                                let _ = proxy.send_event(Msg::Progress(r));
-                            });
-                        let _ = proxy.send_event(Msg::End(res));
+                        let _awake = awake.then(desktop::Awake::start);
+                        let mut final_result = Err(Problem("chooseFile", String::new()));
+                        for (i, s) in list.iter().enumerate() {
+                            let chunk = plan.chunk(s, i);
+                            let _ = proxy.send_event(Msg::Item(i, chunk));
+                            let extra = kroivo::Extras {
+                                password: if s.encrypted() || plan.encrypted {
+                                    password.clone()
+                                } else {
+                                    Zeroizing::default()
+                                },
+                                recovery: plan.recovery,
+                                count: plan.count,
+                                remaining: list
+                                    .iter()
+                                    .enumerate()
+                                    .skip(i + 1)
+                                    .map(|(k, f)| (f.path.clone(), plan.chunk(f, k)))
+                                    .collect(),
+                                pause: hold.clone(),
+                                suspend: stop.clone(),
+                                journal: if s.parts.is_some() {
+                                    None
+                                } else if let Some(j) = plan.resume.as_ref().filter(|_| i == 0) {
+                                    Some(j.ticket.clone())
+                                } else {
+                                    desktop::ticket()
+                                },
+                                resume: plan
+                                    .resume
+                                    .as_ref()
+                                    .filter(|_| i == 0)
+                                    .map(|j| j.pending.clone()),
+                            };
+                            final_result =
+                                kroivo::run_job(s, &base, chunk, plan.opts, &extra, &flag, |r| {
+                                    let _ = proxy.send_event(Msg::Progress(r));
+                                });
+                            if let Ok(ref out) = final_result {
+                                let _ = proxy.send_event(Msg::Completed(i, out.path.clone()));
+                            } else {
+                                break;
+                            }
+                        }
+                        if list.len() > 1
+                            && let Ok(out) = &mut final_result
+                        {
+                            out.path = base
+                        }
+                        let _ = proxy.send_event(Msg::End(final_result));
                     });
                     return;
                 }
@@ -443,37 +747,28 @@ fn main() {
                 "pick" => {
                     let dialog = rfd::FileDialog::new().set_parent(&window);
                     let join = v["join"] == true;
-                    let path = if join {
-                        dialog.pick_folder()
+                    let paths = if v["zip"] == true {
+                        dialog
+                            .add_filter("ZIP / Kroivo", &["zip", "json", "bin"])
+                            .pick_file()
+                            .map(|p| vec![p])
+                    } else if join || v["tree"] == true {
+                        dialog.pick_folder().map(|p| vec![p])
                     } else {
-                        dialog.pick_file()
+                        dialog.pick_files()
                     };
-                    let Some(path) = path else { return };
-                    (path, join)
+                    let Some(paths) = paths else { return };
+                    (paths, Some(join), None)
                 }
                 _ => return,
             },
         };
-        match kroivo::inspect(path, join) {
-            Ok(src) => {
-                if source.as_ref().is_some_and(|s| s.parts.is_some() != join) {
-                    folder = None
-                }
-                let original = if join {
-                    None
-                } else {
-                    src.path.file_name().and_then(|s| s.to_str())
-                };
-                send(
-                    json!({"event":"source","name":src.name,"size":src.size,"join":join,
-                    "original":original,"count":src.parts.as_ref().map(|p|p.count),
-                    "path":src.path.to_string_lossy(),"folder":folder.as_ref().map(|p|p.to_string_lossy())}),
-                );
-                source = Some(src);
-                result = None;
-            }
-            Err(e) => send(problem(e)),
-        }
+        selecting = true;
+        send(json!({"event":"scanning"}));
+        let proxy = proxy.clone();
+        std::thread::spawn(move || {
+            let _ = proxy.send_event(Msg::Selected(desktop::select(paths, mode), pending));
+        });
     };
     events.run(handler)
 }

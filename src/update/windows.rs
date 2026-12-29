@@ -1,3 +1,4 @@
+// Copyright (C) 2026 DimonFalkon. GPL-3.0-only. See NOTICE for the section 7(b) attribution term.
 use super::{Result, unpack};
 use std::{
     io::{BufRead, BufReader},

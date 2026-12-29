@@ -1,3 +1,4 @@
+// Copyright (C) 2026 DimonFalkon. GPL-3.0-only. See NOTICE for the section 7(b) attribution term.
 use kroivo::{inspect, run};
 use std::{
     fs,
@@ -142,7 +143,23 @@ fn mac_script() {
 #[ignore = "requires PowerShell"]
 fn powershell_script() {
     let c = Case::new();
-    let dir = c.split(11_234_567, 5_000_000);
+    let data: Vec<_> = (0..11_234_567).map(|i| (i % 251) as u8).collect();
+    fs::write(c.source(), data).unwrap();
+    let src = inspect(c.source(), false).unwrap();
+    let dir = kroivo::run_job(
+        &src,
+        &c.0,
+        src.size.div_ceil(3),
+        kroivo::Options::default(),
+        &kroivo::Extras {
+            count: 3,
+            ..Default::default()
+        },
+        &AtomicBool::new(false),
+        |_| {},
+    )
+    .unwrap()
+    .path;
     let cmd = fs::read_to_string(dir.join("Join-Windows.cmd")).unwrap();
     let script = cmd
         .lines()
@@ -165,6 +182,12 @@ fn powershell_script() {
     c.compare(&file);
     assert!(!launch());
     fs::remove_file(&file).unwrap();
+    let last = dir.join("part-000003.bin");
+    let mut bytes = fs::read(&last).unwrap();
+    bytes[0] ^= 1;
+    fs::write(&last, bytes).unwrap();
+    assert!(!launch());
+    assert!(!file.exists());
     fs::write(dir.join("part-000003.bin"), [255]).unwrap();
     assert!(!launch());
     assert!(!file.exists());

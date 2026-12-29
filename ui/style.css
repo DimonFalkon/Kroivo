@@ -1,3 +1,4 @@
+/* Copyright (C) 2026 DimonFalkon. GPL-3.0-only. See NOTICE for the section 7(b) attribution term. */
 :root {
   color-scheme: light;
   --canvas: #fff;
@@ -253,3 +254,88 @@ dialog p { color: var(--secondary); font-size: 13px; line-height: 1.5; margin-to
   button, select, #drop { transition: color .12s, background-color .12s, border-color .12s, opacity .12s }
   #fill { transition: transform .12s linear }
 }
+/* Compact selection, progress and optional panels */
+nav { gap:18px }
+#historyButton {position:relative}
+#badge {position:absolute;top:3px;right:4px;width:7px;height:7px;border-radius:50%;background:var(--accent)}
+#pickers {display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:center}
+#pickers button {margin:8px 0 0}
+#morePick {color:var(--secondary);font-size:13px;padding:0 12px}
+#drop.empty #morePick {border:1px solid var(--border);min-height:36px;font-size:14px}
+#drop.empty #pickers button{margin-top:16px}
+#drop.selected {padding:10px 24px;min-height:118px}
+#drop.selected h1 {max-width:92%}
+#drop.selected #parts {margin-top:10px}
+#drop.selected #desc {max-width:100%}
+#parts span.problem {background:var(--danger)}
+#parts span.present {background:var(--accent)}
+#parts span.neutral {background:var(--border)}
+#parts span {border-radius:3px}
+#drop.selected.batch #pickers {display:none}
+#integrity,#pwIssue,#err {user-select:text;-webkit-user-select:text}
+#integrity.short,#pwIssue.short,#modeHint.short {color:var(--danger)}
+#integrity {overflow-wrap:anywhere}
+#settings .row + .row, .extras {border-top:1px solid var(--line)}
+#settings .row {min-height:58px}
+#settings .row #rescan,#pause {padding-inline:13px;white-space:nowrap;flex-shrink:0}
+#settings #passwordRow {min-height:44px}
+#resumeHint {justify-content:flex-start;background:var(--surface);padding:0 12px;margin-bottom:12px}
+.extras {display:flex;align-items:center;gap:10px;justify-content:space-between;padding:3px 0}
+.extras small{margin:0;text-align:right;font-size:12px}
+.link {color:var(--accent);font-size:13px;min-height:30px}
+#protect {flex:none}
+#pause {margin-left:auto}
+#copy {flex-shrink:0}
+#foot {flex:1}
+#eta {margin-top:8px;text-align:left}
+#listButton {margin-top:4px}
+#options,#advanced,#library,#queue,#about {width:min(472px,94vw);max-height:92vh;padding:14px 20px;overflow:auto}
+#options .row {min-height:50px}
+dialog .heading {position:sticky;top:-14px;background:var(--canvas);padding:4px 0 8px;z-index:1}
+dialog .row {border-top:1px solid var(--line);min-height:52px}
+#secretFields {display:grid;grid-template-columns:1fr 1fr;gap:10px;padding:5px 0 14px}
+#secretFields label {min-width:0;font-size:13px}
+#pwIssue{grid-column:1/-1}
+input[type="password"]{max-width:100%;border:1px solid var(--border);height:34px;padding:0 8px;cursor:text}
+#secretFields input{margin-top:4px;width:100%}
+#advanced .primary {display:flex;margin:12px 0 2px auto}
+#library .label,#queue .label {flex:1;overflow-wrap:anywhere}
+#library .row,#queue .row{gap:10px;font-size:13px}
+#library .link {flex:none}
+#library .row button,#queue .row button{padding-inline:5px}
+#library h3 {margin:12px 0;color:var(--secondary)}
+#past:empty {display:none}
+.profile {display:flex;align-items:center;gap:18px;padding:16px 0;border-top:1px solid var(--line)}
+.profile img {border-radius:50%;object-fit:cover}
+.profile h2 {font-size:21px}
+#about p {margin:0 0 16px}
+#about details {padding:12px 0;border-top:1px solid var(--line)}
+#about summary {cursor:pointer;color:var(--secondary);font-size:13px}
+#about pre {white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;-webkit-user-select:text;font:12px/1.5 ui-monospace,monospace}
+#about small {padding-bottom:8px}
+#historyButton,#aboutButton {position:relative}
+#pickers:empty {display:none}
+@media (max-width:560px),(max-height:480px){
+ header{height:50px;margin-bottom:12px}
+ #settings .row {min-height:50px;padding:6px 0}
+ #drop.selected{min-height:100px;padding:8px 26px}
+ .tools{gap:0}
+ .tools button{min-width:28px}
+ nav{gap:12px}
+ #settings{margin-top:4px}
+ .extras small{font-size:11px}
+ footer{gap:8px;min-height:50px;padding-top:6px}
+ #trashRow {font-size:12px}
+ .brand{gap:5px;font-size:16px}
+}
+
+.brand {justify-self:start;padding:0 6px;margin-left:-6px}
+footer.standalone {justify-content:flex-end}
+main.scanning {cursor:wait}
+#options .row {min-height:48px}
+#action.cancel:not(:hover) {background:transparent;color:var(--ink)}
+
+#drop.selected #pickers button {background:transparent;color:var(--secondary)}
+#drop.selected #pickers button:hover {background:var(--hover);color:var(--ink)}
+#options .row {padding-block:6px}
+#progress {min-height:65px}

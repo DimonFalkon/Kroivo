@@ -1,3 +1,15 @@
+// Copyright (C) 2026 DimonFalkon. GPL-3.0-only. See NOTICE for the section 7(b) attribution term.
+mod codec;
+mod store;
+mod transfer;
+mod tree;
+pub use codec::payload_limit;
+use codec::*;
+use serde::{Deserialize, Serialize};
+use store::Store;
+pub use store::detect;
+pub use transfer::*;
+const RECOVERY: &str = "recovery.bin";
 use same_file::Handle;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -20,9 +32,15 @@ fn windows_script() -> String {
         .replace("\r\n", "\n")
         .replace('\n', "\r\n")
 }
-const INSTRUCTIONS: &str = include_str!("../scripts/README.txt");
+const INSTRUCTIONS: &str = concat!(
+    include_str!("../scripts/README.txt"),
+    "\n",
+    include_str!("../NOTICE"),
+    "\n",
+    include_str!("../LICENSE")
+);
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, Serialize, Deserialize, Debug)]
 pub struct Options {
     pub reserve: u64,
     pub verify: bool,
@@ -35,6 +53,7 @@ pub struct Output {
     pub path: PathBuf,
     pub trashed: bool,
     pub warning: Option<Problem>,
+    pub repaired: Option<u64>,
 }
 
 pub struct Space {
@@ -89,12 +108,20 @@ pub struct Source {
     pub size: u64,
     pub parts: Option<Parts>,
     modified: Option<SystemTime>,
+    tree: Option<std::sync::Arc<tree::Tree>>,
 }
 #[derive(Clone, Debug)]
 pub struct Parts {
     pub chunk: u64,
     pub count: u64,
+    pub balanced: bool,
     sha: String,
+    hashes: Vec<String>,
+    recovery: Option<String>,
+    pub tree: bool,
+    pub salt: Option<[u8; 16]>,
+    pub missing: Vec<u64>,
+    pub can_repair: bool,
 }
 
 fn part(i: u64) -> String {
@@ -103,6 +130,21 @@ fn part(i: u64) -> String {
 
 // Keep names usable on both platforms, including Windows device names.
 fn portable(name: &str) -> String {
+    clean(name, true)
+}
+fn shorten(s: &mut String) {
+    if s.len() <= 240 {
+        return;
+    }
+    let suffix = s
+        .rsplit_once('.')
+        .filter(|(stem, ext)| !stem.is_empty() && !ext.is_empty() && ext.len() < 100)
+        .map(|(_, e)| format!(".{e}"))
+        .unwrap_or_default();
+    s.truncate(s.floor_char_boundary(240 - suffix.len()));
+    s.push_str(&suffix)
+}
+fn clean(name: &str, reserve: bool) -> String {
     let mut s: String = name
         .chars()
         .map(|c| {
@@ -113,7 +155,7 @@ fn portable(name: &str) -> String {
             }
         })
         .collect();
-    s.truncate(s.floor_char_boundary(240));
+    shorten(&mut s);
     s.truncate(s.trim_end_matches(['.', ' ']).len());
     if s.is_empty() {
         return "file".into();
@@ -125,23 +167,24 @@ fn portable(name: &str) -> String {
             stem.strip_prefix(p)
                 .is_some_and(|x| x.chars().count() == 1 && "0123456789¹²³".contains(x))
         }))
-        || [MANIFEST, MAC, WIN, INFO]
-            .iter()
-            .any(|n| lower.eq_ignore_ascii_case(n))
-        || lower.starts_with("part-") && lower.ends_with(".bin")
+        || reserve
+            && [MANIFEST, MAC, WIN, INFO, RECOVERY, "splitly.json"]
+                .iter()
+                .any(|n| lower.eq_ignore_ascii_case(n))
+        || reserve && lower.starts_with("part-") && lower.ends_with(".bin")
     {
         s.insert(0, '_');
-        s.truncate(s.floor_char_boundary(240));
+        shorten(&mut s);
     }
     s
 }
 pub fn inspect(path: PathBuf, join: bool) -> Result<Source> {
     if !join {
         let md = path.metadata()?;
-        if !md.is_file() {
+        if !(md.is_file() || md.is_dir()) {
             return Err(error("chooseFile"));
         }
-        if md.len() == 0 {
+        if md.is_file() && md.len() == 0 {
             return Err(error("empty"));
         }
         let name = portable(
@@ -149,134 +192,38 @@ pub fn inspect(path: PathBuf, join: bool) -> Result<Source> {
                 .and_then(|s| s.to_str())
                 .ok_or(error("chooseFile"))?,
         );
+        let tree = if md.is_dir() {
+            Some(std::sync::Arc::new(tree::Tree::scan(&path)?))
+        } else {
+            None
+        };
         return Ok(Source {
             path,
             name,
-            size: md.len(),
+            size: tree.as_ref().map_or(md.len(), |t| t.size),
+            tree,
             parts: None,
             modified: md.modified().ok(),
         });
     }
-    let invalid = || error("invalid");
-    let file = path.join(MANIFEST);
-    // Folders created by the prototype use the same schema with an older basename.
-    let file = if file.try_exists()? {
-        file
-    } else {
-        path.join("splitly.json")
-    };
-    let meta = file.symlink_metadata().map_err(|_| invalid())?;
-    if !meta.is_file() || meta.len() > 8192 {
-        return Err(invalid());
+    Store::open(&path)?.inspect(path)
+}
+impl Source {
+    pub fn folder(&self) -> bool {
+        self.tree.is_some() || self.parts.as_ref().is_some_and(|p| p.tree)
     }
-    let data: Value =
-        serde_json::from_reader(File::open(file)?.take(8193)).map_err(|_| invalid())?;
-    let number = |key: &str| data[key].as_u64().filter(|n| *n > 0).ok_or_else(invalid);
-    let name = data["name"].as_str().ok_or_else(invalid)?;
-    let size = number("size")?;
-    let chunk = number("chunk")?;
-    let count = number("count")?;
-    let sha = data["sha256"].as_str().ok_or_else(invalid)?;
-    if data["version"] != 1
-        || name != portable(name)
-        || count > MAX_PARTS
-        || count != size.div_ceil(chunk)
-        || sha.len() != 64
-        || !sha.bytes().all(|b| b.is_ascii_hexdigit())
-    {
-        return Err(invalid());
+    pub fn encrypted(&self) -> bool {
+        self.parts.as_ref().is_some_and(|p| p.salt.is_some())
     }
-    Ok(Source {
-        path,
-        name: name.into(),
-        size,
-        modified: None,
-        parts: Some(Parts {
-            chunk,
-            count,
-            sha: sha.into(),
-        }),
-    })
 }
 pub struct Report {
+    pub total: u64,
     pub done: u64,
     pub index: u64,
     pub seconds: f64,
     pub verifying: bool,
+    pub stage: &'static str,
 }
-struct Transfer<'a, F> {
-    buf: Vec<u8>,
-    digest: Sha256,
-    done: u64,
-    cancel: &'a AtomicBool,
-    emit: F,
-    started: Instant,
-    last: Instant,
-    verifying: bool,
-}
-impl<F: FnMut(Report)> Transfer<'_, F> {
-    fn check(&self) -> Result<()> {
-        if self.cancel.load(Ordering::Relaxed) {
-            Err(error("cancelled"))
-        } else {
-            Ok(())
-        }
-    }
-    fn copy(
-        &mut self,
-        input: &mut File,
-        output: &mut impl Write,
-        mut left: u64,
-        index: u64,
-    ) -> Result<()> {
-        while left > 0 {
-            self.check()?;
-            let n = left.min(self.buf.len() as u64) as usize;
-            let block = &mut self.buf[..n];
-            input.read_exact(block)?;
-            output.write_all(block)?;
-            self.digest.update(&*block);
-            self.done += n as u64;
-            left -= n as u64;
-            if self.done == n as u64 || self.last.elapsed() >= Duration::from_millis(100) {
-                self.last = Instant::now();
-                (self.emit)(Report {
-                    done: self.done,
-                    index,
-                    seconds: self.started.elapsed().as_secs_f64(),
-                    verifying: self.verifying,
-                });
-            }
-        }
-        Ok(())
-    }
-
-    fn read_parts(&mut self, src: &Source, output: &mut impl Write) -> Result<()> {
-        let parts = src.parts.as_ref().ok_or(error("invalid"))?;
-        for i in 1..=parts.count {
-            self.check()?;
-            let file = src.path.join(part(i));
-            let size = parts.chunk.min(src.size - self.done);
-            if !file
-                .symlink_metadata()
-                .is_ok_and(|md| md.is_file() && md.len() == size)
-            {
-                return Err(Problem("damaged", part(i)));
-            }
-            self.copy(&mut File::open(file)?, output, size, i)?;
-        }
-        self.check()?;
-        if format!("{:x}", self.digest.finalize_reset()) != parts.sha {
-            return Err(error(if self.verifying {
-                "verifyFailed"
-            } else {
-                "checksum"
-            }));
-        }
-        Ok(())
-    }
-}
-
 // Only ever clean up a new directory created by this invocation.
 struct Scratch {
     dir: PathBuf,
@@ -344,145 +291,8 @@ pub fn run_with_options(
     cancel: &AtomicBool,
     emit: impl FnMut(Report),
 ) -> Result<Output> {
-    if !base.is_dir() {
-        return Err(error("directory"));
-    }
-    match space(src, base, chunk, options) {
-        Ok(disk) if disk.available < disk.required => return Err(error("space")),
-        Err(_) if options.reserve > 0 => return Err(error("spaceUnknown")),
-        _ => {}
-    }
-    let mut io = Transfer {
-        buf: vec![0; 4 * 1024 * 1024],
-        digest: Sha256::new(),
-        done: 0,
-        cancel,
-        emit,
-        started: Instant::now(),
-        last: Instant::now(),
-        verifying: false,
-    };
-    io.check()?;
-    if src.parts.is_some() {
-        let dest = base.join(&src.name);
-        if dest.try_exists()? {
-            return Err(error("exists"));
-        }
-        let mut scratch = Scratch::new(base, &format!(".kroivo-joining-{}", std::process::id()))?;
-        let temp = scratch.dir.join("partial");
-        let mut output = scratch.create("partial")?;
-        io.read_parts(src, &mut output)?;
-        output.sync_all()?;
-        drop(output);
-        if cancel.load(Ordering::Relaxed) {
-            return Err(error("cancelled"));
-        }
-        publish(&temp, &dest)?;
-        return Ok(Output {
-            path: dest,
-            trashed: false,
-            warning: None,
-        });
-    }
-
-    if chunk == 0 || src.size.div_ceil(chunk) > MAX_PARTS {
-        return Err(error("tooMany"));
-    }
-    let count = src.size.div_ceil(chunk);
-    let mut input = File::open(&src.path)?;
-    let before = input.metadata()?;
-    if before.len() != src.size || !before.is_file() || before.modified().ok() != src.modified {
-        return Err(error("changed"));
-    }
-    let mut scratch = Scratch::new(base, &format!("{}.parts", src.name))?;
-    let dir = scratch.dir.clone();
-    let mut stamps = Vec::new();
-    for i in 1..=count {
-        io.check()?;
-        let mut out = File::create_new(dir.join(part(i)))?;
-        scratch.written = i;
-        io.copy(&mut input, &mut out, chunk.min(src.size - io.done), i)?;
-        out.sync_all()?;
-        if options.trash_original {
-            drop(out);
-            stamps.push(dir.join(part(i)).symlink_metadata()?.modified()?);
-        }
-    }
-    let after = input.metadata()?;
-    if after.len() != src.size || before.modified().ok() != after.modified().ok() {
-        return Err(error("changed"));
-    }
-    io.check()?;
-    let sha = format!("{:x}", io.digest.finalize_reset());
-    let data = json!({"version":1,"name":src.name,"size":src.size,"chunk":chunk,
-        "count":count,"sha256":sha});
-    let mut save = |name: &'static str, text: &str| -> io::Result<()> {
-        let mut file = scratch.create(name)?;
-        file.write_all(text.as_bytes())?;
-        file.sync_all()
-    };
-    if !options.omit_scripts {
-        save(MAC, MAC_SCRIPT)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(dir.join(MAC), fs::Permissions::from_mode(0o755))?;
-        }
-        save(WIN, &windows_script())?;
-        save(INFO, INSTRUCTIONS)?;
-    }
-    let manifest = serde_json::to_string_pretty(&data).unwrap();
-    save(MANIFEST, &manifest)?;
-    io.check()?;
-    if options.verify || options.trash_original {
-        io.verifying = true;
-        io.done = 0;
-        io.started = Instant::now();
-        // Compare with the digest computed from the input, never a substituted manifest.
-        let written = Source {
-            path: dir.clone(),
-            name: src.name.clone(),
-            size: src.size,
-            parts: Some(Parts { chunk, count, sha }),
-            modified: None,
-        };
-        io.read_parts(&written, &mut io::sink())?;
-        // A part already read might have been removed or edited while later
-        // parts were being verified. Recheck before releasing the original.
-        for (index, stamp) in stamps.into_iter().enumerate() {
-            io.check()?;
-            let file = dir.join(part(index as u64 + 1));
-            let size = chunk.min(src.size - index as u64 * chunk);
-            if !file.symlink_metadata().is_ok_and(|md| {
-                md.is_file() && md.len() == size && md.modified().ok() == Some(stamp)
-            }) {
-                return Err(error("verifyFailed"));
-            }
-        }
-        let file = dir.join(MANIFEST);
-        let md = file.symlink_metadata()?;
-        if !md.is_file()
-            || md.len() != manifest.len() as u64
-            || fs::read_to_string(file)? != manifest
-        {
-            return Err(error("verifyFailed"));
-        }
-    }
-    io.check()?;
-    // Commit the verified copy before attempting any action on the original.
-    let path = std::mem::take(&mut scratch.dir);
-    let warning = if options.trash_original {
-        recycle(src, input, cancel).err()
-    } else {
-        None
-    };
-    Ok(Output {
-        path,
-        trashed: options.trash_original && warning.is_none(),
-        warning,
-    })
+    run_job(src, base, chunk, options, &Extras::default(), cancel, emit)
 }
-
 fn recycle(src: &Source, input: File, cancel: &AtomicBool) -> Result<()> {
     let current = src.path.symlink_metadata()?;
     if !current.is_file()
@@ -539,5 +349,15 @@ fn publish(from: &Path, to: &Path) -> io::Result<()> {
 }
 #[cfg(not(any(windows, target_os = "macos")))]
 fn publish(from: &Path, to: &Path) -> io::Result<()> {
-    fs::hard_link(from, to)
+    if from.is_dir() {
+        fs::rename(from, to)
+    } else {
+        fs::hard_link(from, to)
+    }
+}
+
+impl Parts {
+    pub fn has_hashes(&self) -> bool {
+        !self.hashes.is_empty()
+    }
 }

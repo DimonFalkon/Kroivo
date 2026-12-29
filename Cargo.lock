@@ -1478,8 +1478,10 @@ dependencies = [
 
 [[package]]
 name = "kroivo"
-version = "1.3.0"
+version = "2.0.0"
 dependencies = [
+ "aws-lc-rs",
+ "base64 0.23.1",
  "dirs",
  "fs2",
  "libc",
@@ -1494,6 +1496,7 @@ dependencies = [
  "trash",
  "ureq",
  "wry",
+ "zeroize",
  "zip",
 ]
 

@@ -1,4 +1,5 @@
 #!/bin/bash
+# Copyright (C) 2026 DimonFalkon. GPL-3.0-only. See NOTICE for the section 7(b) attribution term.
 set -eu
 mkdir -p target/Kroivo.iconset
 # Build-time tools only: @resvg/resvg-js, ImageMagick and macOS iconutil.

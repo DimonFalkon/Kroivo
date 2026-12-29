@@ -1,4 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+<!-- Copyright (C) 2026 DimonFalkon. GPL-3.0-only. See NOTICE for the section 7(b) attribution term. -->
 <defs>
  <linearGradient id="kShell" x1=".2" y1="0" x2=".8" y2="1">
   <stop stop-color="#292e3b"/><stop offset=".47" stop-color="#10121b"/><stop offset="1" stop-color="#05070c"/>

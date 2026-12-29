@@ -1,3 +1,4 @@
+// Copyright (C) 2026 DimonFalkon. GPL-3.0-only. See NOTICE for the section 7(b) attribution term.
 use semver::Version;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
