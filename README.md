@@ -14,7 +14,9 @@
 
 Видеофайл на 120 ГБ можно передать через облако с лимитом 50 ГБ на файл. Kroivo разделит его на три части по 49, 49 и 22 ГБ. Получателю достаточно скачать папку и запустить скрипт для своей системы.
 
-Приложение работает локально. Перетащите файл в окно, чтобы увидеть количество частей. Кнопки с солнцем и луной переключают тему, RU и EN — язык. Kroivo запомнит оба выбора.
+Перетащите файл в окно, чтобы увидеть количество частей и размер остатка. Если частей от 2 до 24, Kroivo покажет их пропорции на полосе под именем файла. Наведите указатель на отрезок, чтобы увидеть его размер.
+
+Приложение работает локально. Кнопка с солнцем или луной меняет тему. Нажмите RU или EN, чтобы сменить язык. Kroivo запомнит обе настройки.
 
 ## Установка
 
@@ -41,6 +43,6 @@
 
 ## English
 
-Download the [universal macOS app](https://github.com/DimonFalkon/Kroivo/releases/latest/download/Kroivo-macOS.zip) or the [Windows x64 bundle](https://github.com/DimonFalkon/Kroivo/releases/latest/download/Kroivo-Windows-x64.zip). Extract the archive first. On Windows, keep WebView2Loader.dll next to the executable. Click **EN** to switch languages. Use the sun and moon buttons to switch themes.
+Download the [universal macOS app](https://github.com/DimonFalkon/Kroivo/releases/latest/download/Kroivo-macOS.zip) or the [Windows x64 bundle](https://github.com/DimonFalkon/Kroivo/releases/latest/download/Kroivo-Windows-x64.zip). Extract the archive first. On Windows, keep WebView2Loader.dll next to the executable. Click **RU** to switch to English. The sun or moon button changes the theme.
 
-Choose **Split**, drop a file, select a maximum part size and a destination, then click **Split file**. Upload the entire output folder to your cloud storage. The default is 49 decimal GB per part. To restore, download the whole folder and use **Join** or the Windows or macOS script in the folder. The output is verified against the original SHA-256 digest. The app works locally and never uploads your files.
+Choose **Split**, drop a file, select a maximum part size and a destination, then click **Split file**. Upload the entire output folder to your cloud storage. The default is 49 decimal GB per part. For 2–24 parts, hover over a segment of the preview bar to see its size. To restore, download the whole folder and use **Join** or the Windows or macOS script in the folder. The output is verified against the original SHA-256 digest. The app works locally and never uploads your files.

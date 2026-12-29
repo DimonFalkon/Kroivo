@@ -55,9 +55,9 @@ fn save_preference(key: &str, value: &str) {
 
 fn appearance(dark: bool) -> (Theme, (u8, u8, u8, u8)) {
     if dark {
-        (Theme::Dark, (8, 9, 13, 255))
+        (Theme::Dark, (20, 20, 22, 255))
     } else {
-        (Theme::Light, (247, 249, 255, 255))
+        (Theme::Light, (255, 255, 255, 255))
     }
 }
 
@@ -70,8 +70,8 @@ fn main() {
     let (theme, bg) = appearance(dark);
     let builder = WindowBuilder::new()
         .with_title("Kroivo")
-        .with_inner_size(LogicalSize::new(740., 680.))
-        .with_min_inner_size(LogicalSize::new(540., 555.))
+        .with_inner_size(LogicalSize::new(608., 436.))
+        .with_min_inner_size(LogicalSize::new(492., 400.))
         .with_theme(Some(theme))
         .with_background_color(bg);
     #[cfg(target_os = "macos")]
@@ -87,8 +87,6 @@ fn main() {
         .replace("/*STYLES*/", include_str!("../ui/style.css"))
         .replace("__THEME__", if dark { "dark" } else { "light" })
         .replace("<!--LOGO-->", include_str!("../packaging/icon.svg"))
-        .replace("<!--WAVES-->", include_str!("../ui/waves.svg"))
-        .replace("<!--ART-->", include_str!("../ui/art.svg"))
         .replace("/*APP*/", include_str!("../ui/app.js"))
         .replace("__LANG__", if english { "en" } else { "ru" });
     let web = WebViewBuilder::new()

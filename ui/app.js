@@ -9,13 +9,13 @@ const strings = {
   splitAction: ["Разделить файл", "Split file"],
   joinAction: ["Собрать файл", "Join file"],
   dropFile: ["Перетащите файл сюда", "Drop a file here"],
-  dropFolder: ["Перетащите папку с частями сюда", "Drop a parts folder here"],
+  dropFolder: ["Перетащите папку с частями", "Drop a parts folder here"],
   pickFile: ["Выбрать файл", "Choose file"],
   pickFolder: ["Выбрать папку", "Choose folder"],
   replace: ["Выбрать другой файл", "Choose another file"],
   replaceFolder: ["Выбрать другую папку", "Choose another folder"],
   size: ["Размер части", "Part size"],
-  yandex: ["Для Яндекс Диска с лимитом 50 ГБ", "For a 50 GB limit on Yandex Disk"],
+  yandex: ["Для Яндекс Диска", "For Yandex Disk"],
   custom: ["Свой размер", "Custom size"],
   gb: ["ГБ", "GB"],
   mb: ["МБ", "MB"],
@@ -27,10 +27,9 @@ const strings = {
   inside: ["В папку с частями", "In the parts folder"],
   change: ["Изменить", "Change"],
   verify: ["Проверка целостности", "Integrity check"],
-  verifyHint: ["Сверим с оригиналом при сборке", "Verified against the original when joining"],
   footSplit: [
-    "В папке будут части файла и скрипты для Windows и macOS",
-    "The folder will contain all parts and scripts for Windows and macOS",
+    "В папке будут скрипты для Windows и macOS",
+    "Includes scripts for Windows and macOS",
   ],
   footJoin: ["Понадобятся все части и файл kroivo.json", "Keep all parts and kroivo.json together"],
   local: ["Обработка на этом компьютере", "Processing locally"],
@@ -49,7 +48,8 @@ const strings = {
     "Without the app, run Join-Windows.cmd or Join-macOS.command from a trusted source. See README.txt for details.",
   ],
   close: ["Закрыть", "Close"],
-  clear: ["Убрать файл", "Remove selection"],
+  clear: ["Убрать из выбора", "Clear selection"],
+  presets: ["Вернуться к списку размеров", "Use a preset size"],
   io: ["Ошибка чтения или записи.", "Read or write error."],
   empty: ["Выбран пустой файл.", "The file is empty."],
   chooseFile: ["Выберите обычный файл.", "Choose a regular file."],
@@ -124,12 +124,10 @@ function set(id, text) {
   $(id).textContent = text;
 }
 function show(id, on) {
-  $(id).hidden = !on;
+  $(id).toggleAttribute("hidden", !on);
 }
 function pressed(id, on) {
-  const button = $(id);
-  button.setAttribute("aria-pressed", on);
-  if (on) button.parentElement.classList.toggle("second", button === button.parentElement.lastElementChild);
+  $(id).setAttribute("aria-pressed", on);
 }
 function validate() {
   const n = chunk();
@@ -144,52 +142,57 @@ function renderSize() {
   show("unit", custom);
   show("restore", custom);
   const issue = validate();
-  set(
-    "hint",
-    issue
-      ? t(issue)
-      : src && !join
-        ? count() === 1
-          ? t("one")
-          : parts(count()) + " · " + size(src.size)
-        : chunk() === 49e9
-          ? t("yandex")
-          : "1 " + t("gb") + " = 1 000 " + t("mb"),
-  );
+  let hint = chunk() === 49e9 ? t("yandex") : "";
+  const bar = $("parts");
+  bar.hidden = true;
+  if (src && !join && !issue && phase === "idle") {
+    const n = count();
+    const last = src.size - (n - 1) * chunk();
+    hint = n === 1 ? t("one") : parts(n);
+    if (n > 1 && last !== chunk()) {
+      hint += en ? " · Last part " + size(last) : " · Последняя — " + size(last);
+    }
+    // Individual cuts stop being legible for large part counts.
+    if (n > 1 && n <= 24) {
+      bar.replaceChildren();
+      for (let i = 0; i < n; i++) {
+        const part = document.createElement("span");
+        const length = i === n - 1 ? last : chunk();
+        part.style.flex = String(length / src.size);
+        part.style.minWidth = "2px";
+        part.title = t("part") + " " + (i + 1) + " · " + size(length);
+        bar.append(part);
+      }
+      bar.hidden = false;
+    }
+  }
+  set("hint", issue ? t(issue) : hint);
   $("hint").style.color = issue ? "var(--danger)" : "";
-  $("action").disabled = phase === "idle" && !!issue;
+  $("action").disabled = phase === "cancel" || (phase === "idle" && !!issue);
 }
+
+function label(id, text) {
+  $(id).title = text;
+  $(id).setAttribute("aria-label", text);
+}
+
 function applyTheme(theme) {
-  const dark = theme === "dark";
   document.documentElement.dataset.theme = theme;
-  pressed("light", !dark);
-  pressed("dark", dark);
+  const dark = theme === "dark";
+  $("theme").querySelector("use").setAttribute("href", dark ? "#sun" : "#moon");
+  label("theme", t(dark ? "light" : "dark"));
 }
-for (const theme of ["light", "dark"]) {
-  $(theme).onclick = () => {
-    applyTheme(theme);
-    send("theme", { dark: theme === "dark" });
-  };
-}
+
 function localize() {
   document.documentElement.lang = en ? "en" : "ru";
-  pressed("ru", !en);
-  pressed("en", en);
+  applyTheme(document.documentElement.dataset.theme);
+  set("language", en ? "EN" : "RU");
+  label("language", en ? "Переключить на русский" : "Switch to English");
   document.querySelectorAll("[data-t]").forEach((el) => (el.textContent = t(el.dataset.t)));
   for (const [id, key] of Object.entries({
-    light: "light",
-    dark: "dark",
-    helpButton: "help",
-    dismiss: "close",
-    clear: "clear",
-    restore: "close",
-    amount: "size",
-    preset: "size",
-    unit: "size",
-  })) {
-    $(id).title = t(key);
-    $(id).setAttribute("aria-label", t(key));
-  }
+    helpButton: "help", dismiss: "close", clear: "clear", restore: "presets",
+    amount: "size", preset: "size", unit: "size",
+  })) label(id, t(key));
   $("preset").replaceChildren(
     ...[49, 25, 10, 5, 2, 1].map((n) => new Option(n + " " + t("gb"), n)),
     new Option(t("custom"), "custom"),
@@ -202,7 +205,7 @@ function localize() {
 function renderProgress() {
   const p = progress || { done: 0, index: 1, seconds: 0 };
   const percent = Math.floor((p.done / src.size) * 100);
-  $("fill").style.width = percent + "%";
+  $("fill").style.transform = "scaleX(" + p.done / src.size + ")";
   set("percent", percent + "%");
   $("fill").parentElement.setAttribute("aria-valuenow", percent);
   set(
@@ -215,7 +218,13 @@ function render() {
   const busy = phase === "busy" || phase === "cancel",
     done = phase === "done",
     idle = phase === "idle";
-  $("drop").classList.toggle("complete", done);
+  const empty = !src && idle;
+  $("drop").classList.toggle("empty", empty);
+  $("drop").classList.toggle("selected", idle && !!src);
+  $("pick").classList.toggle("primary", empty);
+  $("fileIcon").querySelector("use").setAttribute("href", done ? "#check" : join ? "#folder" : "#document");
+  show("fileIcon", empty || done);
+  $("action").parentElement.hidden = empty;
   pressed("splitTab", !join);
   pressed("joinTab", join);
   $("splitTab").disabled = $("joinTab").disabled = busy;
@@ -225,28 +234,16 @@ function render() {
   show("clear", idle && src);
   show("progress", busy);
   show("pick", !busy);
-  $("drop").classList.toggle("selected", !!src);
   set("dest", folder || t(join ? "inside" : "beside"));
   $("dest").title = folder || "";
   renderSize();
   show("err", !!error);
   if (error) set("err", t(error.code) + (error.detail ? " " + error.detail : ""));
   $("action").classList.toggle("cancel", busy);
-  $("action")
-    .querySelector("use")
-    .setAttribute("href", "#" + (busy ? "close" : done ? "folder" : join ? "join" : "split"));
-  $("action").querySelector("span").textContent = t(
-    busy
-      ? phase === "cancel"
-        ? "cancelling"
-        : "cancel"
-      : done
-        ? "open"
-        : join
-          ? "joinAction"
-          : "splitAction",
-  );
-  $("action").disabled = phase === "cancel" || (idle && !!validate());
+  set("action", t(
+    busy ? (phase === "cancel" ? "cancelling" : "cancel")
+      : done ? "open" : join ? "joinAction" : "splitAction",
+  ));
   $("heading").title = src ? src.path : "";
   if (busy) {
     set("heading", t(join ? "joining" : "splitting"));
@@ -254,7 +251,7 @@ function render() {
   } else if (done) {
     set("heading", t(join ? "joined" : "saved") + " · " + (join ? t("checked") : parts(count())));
     set("desc", path);
-    set("pickText", t("again"));
+    set("pick", t("again"));
   } else {
     set("heading", src ? src.original || src.name : t(join ? "dropFolder" : "dropFile"));
     set(
@@ -268,7 +265,7 @@ function render() {
                 ? " · " + t("renamed") + " — " + src.name
                 : ""),
     );
-    set("pickText", t(join ? (src ? "replaceFolder" : "pickFolder") : src ? "replace" : "pickFile"));
+    set("pick", t(join ? (src ? "replaceFolder" : "pickFolder") : src ? "replace" : "pickFile"));
   }
   set("foot", t(busy ? "local" : done ? "safe" : join ? "footJoin" : "footSplit"));
   if (done && !join)
@@ -313,12 +310,19 @@ function receive(m) {
   }
   render();
 }
-for (const lang of ["en", "ru"])
-  $(lang).onclick = () => {
-    en = lang === "en";
-    send("language", { en });
-    localize();
-  };
+$("theme").onclick = () => {
+  const dark = document.documentElement.dataset.theme !== "dark";
+  applyTheme(dark ? "dark" : "light");
+  send("theme", { dark });
+};
+$("language").onclick = () => {
+  en = !en;
+  send("language", { en });
+  localize();
+};
+$("drop").onclick = (event) => {
+  if (!src && phase === "idle" && !event.target.closest("button")) send("pick", { join });
+};
 $("splitTab").onclick = () => {
   if (join || phase === "done") reset(false);
 };
@@ -353,13 +357,10 @@ $("action").onclick = () => {
     render();
     return;
   }
-  if (!src) return send("pick", { join });
-  if (validate()) return;
+  if (!src || validate() || phase !== "idle") return;
   progress = error = null;
   phase = "busy";
   render();
   send("start", { chunk: chunk() });
 };
-applyTheme(document.documentElement.dataset.theme);
 localize();
-requestAnimationFrame(() => requestAnimationFrame(() => document.body.classList.add("ready")));
